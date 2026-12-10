@@ -541,8 +541,6 @@ function RoomPage({ roomId, onLeave }) {
     )
   }
 
-  const myTurn = room.nextReveal?.playerId === myPlayer.id
-  const nextIsQuestion = room.phase === 'revealing' && !room.nextReveal
   const canStartRound = room.phase === 'lobby' && room.players.length >= 2
   const canResume = room.phase === 'paused'
     && room.players.length > 0
@@ -612,9 +610,6 @@ function RoomPage({ roomId, onLeave }) {
           {room.phase === 'revealing' && (
             <RevealPanel
               room={room}
-              myPlayerId={myPlayer.id}
-              myTurn={myTurn}
-              nextIsQuestion={nextIsQuestion}
               onReveal={(type) => act('reveal', { type })}
             />
           )}
@@ -771,15 +766,13 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
   )
 }
 
-function RevealPanel({ room, myPlayerId, myTurn, nextIsQuestion, onReveal }) {
+function RevealPanel({ room, onReveal }) {
   const [activeTab, setActiveTab] = useState('card')
   const action = room.nextReveal
   const currentReveal = room.reveals.at(-1)
-  const isStarterChoice = nextIsQuestion && room.reveals.length === 0
-  const canReveal = isStarterChoice || (myTurn && Boolean(action))
-  const revealType = isStarterChoice ? 'question' : action?.type
-  const privateField = getRevealCardField(room, myPlayerId)
+  const privateField = getRevealCardField(room)
   const displayedField = privateField ?? currentReveal
+  const questionCount = room.reveals.filter((reveal) => reveal.type === 'question').length
 
   return (
     <section className="stage-card reveal-stage">
@@ -798,15 +791,25 @@ function RevealPanel({ room, myPlayerId, myTurn, nextIsQuestion, onReveal }) {
         hidden={activeTab !== 'card'}
       >
         <span className="stage-number">03 / READ THE ROOM</span>
-        <h2>{room.reveals.length ? 'Let the cards do the talking.' : 'Who wants to go first?'}</h2>
+        <h2>
+          {!room.starterId
+            ? 'Who wants to go first?'
+            : action?.type === 'question'
+              ? 'Read the answer, then choose Question.'
+              : action?.type === 'finish'
+                ? 'Read the final answer, then finish.'
+                : 'Who will answer next?'}
+        </h2>
         <p className="stage-copy">
-          {isStarterChoice
-            ? 'Choose a starting player. They reveal the Question on their assigned card.'
-            : action
-              ? action.type === 'answer'
-                ? `${nicknameFor(room, action.playerId)} reveals an Answer, then their Question.`
-                : `${nicknameFor(room, action.playerId)} reveals their Question.`
-              : 'The round is ready to begin.'}
+          {room.canGo
+            ? 'Choose Go. The first player to press it starts by reading their Question.'
+            : action?.type === 'question'
+              ? `${nicknameFor(room, action.playerId)} is reading an Answer privately.`
+              : action?.type === 'finish'
+                ? `${nicknameFor(room, action.playerId)} is reading the final Answer privately.`
+                : room.canAnswer
+                  ? 'The first eligible player to choose Answer gets to read it.'
+                  : 'Waiting for an eligible player to choose Answer.'}
         </p>
 
         {displayedField && (
@@ -814,27 +817,45 @@ function RevealPanel({ room, myPlayerId, myTurn, nextIsQuestion, onReveal }) {
             <span className="reveal-label">
               {displayedField.type === 'question' ? 'QUESTION' : 'ANSWER'}
               {privateField
-                ? ' · YOUR CARD'
+                ? ` · CARD BY ${privateField.authorNickname ?? 'AUTHOR UNAVAILABLE'}`
                 : ` · CARD BY ${currentReveal.authorNickname ?? 'AUTHOR UNAVAILABLE'}`}
             </span>
             <p>{displayedField.text}</p>
           </div>
         )}
 
-        {canReveal && revealType && (
-          <button className="button button-primary reveal-button" type="button" onClick={() => onReveal(revealType)}>
-            Show {revealType === 'question' ? 'Question' : 'Answer'}
+        {room.canGo && (
+          <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('go')}>
+            Go
           </button>
         )}
-        {!canReveal && action && (
+        {room.canAnswer && (
+          <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('answer')}>
+            Answer
+          </button>
+        )}
+        {room.canQuestion && (
+          <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('question')}>
+            Question
+          </button>
+        )}
+        {room.canFinish && (
+          <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('finish')}>
+            Finish
+          </button>
+        )}
+        {!room.canGo && !room.canAnswer && !room.canQuestion && !room.canFinish && action && (
           <div className="waiting-row">
             <span className="waiting-spinner" aria-hidden="true" />
-            <span>Waiting for {nicknameFor(room, action.playerId)} to show their {action.type}…</span>
+            <span>
+              Waiting for {nicknameFor(room, action.playerId)} to
+              {action.type === 'question' ? ' choose Question…' : ' finish the round…'}
+            </span>
           </div>
         )}
-        {room.nextReveal && (
+        {room.canQuestion && (
           <p className="turn-hint">
-            {myTurn ? `It’s your turn to show the ${action.type}.` : `Your card stays private until its turn.`}
+            Your answer is private. Press Question when you are ready to reveal your card’s Question.
           </p>
         )}
       </div>
@@ -845,18 +866,20 @@ function RevealPanel({ room, myPlayerId, myTurn, nextIsQuestion, onReveal }) {
         hidden={activeTab !== 'progress'}
       >
         <span className="stage-number">ROUND PROGRESS</span>
-        <h2>{room.reveals.length} {room.reveals.length === 1 ? 'field' : 'fields'} revealed</h2>
+        <h2>{questionCount} {questionCount === 1 ? 'question' : 'questions'} revealed</h2>
         <p className="stage-copy" aria-live="polite">
-          {isStarterChoice
-            ? 'Any player can start by revealing their Question.'
+          {room.canGo
+            ? 'Any player may select Go to start.'
             : action
-              ? action.type === 'answer'
-                ? `Up next: ${nicknameFor(room, action.playerId)} reveals the Answer, then their Question.`
-                : `Up next: ${nicknameFor(room, action.playerId)} reveals their Question.`
-              : 'The reveal sequence is complete.'}
+              ? action.type === 'question'
+                ? `${nicknameFor(room, action.playerId)} is reading an Answer and can then reveal their Question.`
+                : `${nicknameFor(room, action.playerId)} is reading the final Answer.`
+              : room.canAnswer
+                ? 'Answer is open to players who have not taken a turn.'
+                : 'Waiting for the next eligible player.'}
         </p>
         {room.reveals.length > 0 ? (
-          <ol className="reveal-list" aria-label="Revealed fields in order">
+          <ol className="reveal-list" aria-label="Revealed questions in order">
             {room.reveals.map((reveal, index) => (
               <li className={`reveal-item reveal-${reveal.type}`} key={`${index}-${reveal.playerId}`}>
                 <span className="reveal-index">{String(index + 1).padStart(2, '0')}</span>
@@ -872,7 +895,7 @@ function RevealPanel({ room, myPlayerId, myTurn, nextIsQuestion, onReveal }) {
             ))}
           </ol>
         ) : (
-          <p className="helper-text">Revealed questions and answers will appear here in order.</p>
+          <p className="helper-text">Questions appear here as they are revealed. Answers stay private until Finish.</p>
         )}
       </div>
     </section>
@@ -955,7 +978,7 @@ function CompletedPanel({ room, onNextRound, onEndGame }) {
       <RevealPairs reveals={room.reveals} />
       <div className="stage-action-row round-end-actions">
         <button className="button button-primary" type="button" onClick={onNextRound}>
-          Start another round
+          New Round
         </button>
         <button className="button button-outline" type="button" onClick={onEndGame}>
           End game

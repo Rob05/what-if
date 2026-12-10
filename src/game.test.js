@@ -51,10 +51,10 @@ function completeTwoPlayerRound(room, players) {
   startRound(room)
   submitForEveryone(room, players)
   distributeCards(room, () => 0.4)
-  reveal(room, players[0].id, 'question')
+  reveal(room, players[0].id, 'go')
   reveal(room, players[1].id, 'answer')
   reveal(room, players[1].id, 'question')
-  reveal(room, players[0].id, 'answer')
+  reveal(room, players[0].id, 'finish')
 }
 
 describe('room setup', () => {
@@ -131,6 +131,23 @@ describe('card distribution and reveal sequence', () => {
     expect(new Set(Object.values(room.assignments)).size).toBe(players.length)
   })
 
+  it('prevents self-assignment across different room sizes and shuffle outcomes', () => {
+    for (const playerCount of [2, 3, 4, 5, 6]) {
+      for (const randomValue of [0, 0.4, 0.99, 1]) {
+        const { room, players } = createPlayers(playerCount)
+        startRound(room)
+        submitForEveryone(room, players)
+        distributeCards(room, () => randomValue)
+
+        for (const player of players) {
+          const card = room.cards.find((item) => item.id === room.assignments[player.id])
+          expect(card.authorId).not.toBe(player.id)
+        }
+        expect(new Set(Object.values(room.assignments)).size).toBe(playerCount)
+      }
+    }
+  })
+
   it('keeps player identities stable while author names follow their randomly assigned cards', () => {
     const { room, players } = createPlayers(3)
     const playerIdentities = room.players.map(({ id, nickname }) => ({ id, nickname }))
@@ -146,7 +163,7 @@ describe('card distribution and reveal sequence', () => {
 
     const reader = players[0]
     const assignedCard = room.cards.find((card) => card.id === room.assignments[reader.id])
-    reveal(room, reader.id, 'question')
+    reveal(room, reader.id, 'go')
     reveal(room, players[1].id, 'answer')
     reveal(room, players[1].id, 'question')
 
@@ -156,33 +173,47 @@ describe('card distribution and reveal sequence', () => {
       authorId: assignedCard.authorId,
       authorNickname: assignedCard.authorNickname,
     })
-    expect(room.reveals[1].authorNickname).toBe(
+    expect(room.reveals).toHaveLength(2)
+    expect(room.answerReveals[0].authorNickname).toBe(
       room.cards.find((card) => card.id === room.assignments[players[1].id]).authorNickname,
     )
-    expect(room.reveals[2].authorId).toBe(room.reveals[1].authorId)
-    expect(room.reveals[2].authorNickname).toBe(room.reveals[1].authorNickname)
+    expect(room.answerReveals[0].authorId).toBe(room.reveals[1].authorId)
+    expect(room.answerReveals[0].authorNickname).toBe(room.reveals[1].authorNickname)
     expect(room.players.map(({ id, nickname }) => ({ id, nickname }))).toEqual(playerIdentities)
   })
 
-  it('follows question, next player answer and question, ending with the starter answer', () => {
+  it('allows one player at a time to answer, reveal their question, and finish with the starter answer', () => {
     const { room, players } = createPlayers(3)
     startRound(room)
     submitForEveryone(room, players)
     distributeCards(room, () => 0.4)
 
-    reveal(room, players[0].id, 'question')
-    reveal(room, players[1].id, 'answer')
-    reveal(room, players[1].id, 'question')
+    reveal(room, players[0].id, 'go')
     reveal(room, players[2].id, 'answer')
+    expect(() => reveal(room, players[1].id, 'answer'))
+      .toThrow('Wait until the current player advances before choosing Answer.')
+    expect(() => reveal(room, players[1].id, 'question'))
+      .toThrow('It is not your turn to select Question.')
     reveal(room, players[2].id, 'question')
-    reveal(room, players[0].id, 'answer')
+    expect(room.currentAnswer).toBeNull()
+    expect(room.reveals.map(({ type }) => type)).toEqual(['question', 'question'])
+
+    reveal(room, players[1].id, 'answer')
+    expect(() => reveal(room, players[2].id, 'answer'))
+      .toThrow('You have already taken your Answer turn.')
+    reveal(room, players[1].id, 'question')
+    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'finish' })
+    expect(room.currentAnswer.playerId).toBe(players[0].id)
+    expect(() => reveal(room, players[1].id, 'finish'))
+      .toThrow('It is not your turn to select Finish.')
+    reveal(room, players[0].id, 'finish')
 
     expect(room.reveals.map(({ playerId, type }) => [playerId, type])).toEqual([
       ['player-1', 'question'],
-      ['player-2', 'answer'],
-      ['player-2', 'question'],
       ['player-3', 'answer'],
       ['player-3', 'question'],
+      ['player-2', 'answer'],
+      ['player-2', 'question'],
       ['player-1', 'answer'],
     ])
     expect(room.phase).toBe('completed')
@@ -271,13 +302,13 @@ describe('card distribution and reveal sequence', () => {
     startRound(room)
     submitForEveryone(room, players)
     distributeCards(room, () => 0.4)
-    reveal(room, players[0].id, 'question')
+    reveal(room, players[0].id, 'go')
     removePlayer(room, players[1].id)
 
-    expect(room.nextReveal).toEqual({ playerId: players[2].id, type: 'answer' })
+    expect(room.nextReveal).toBeNull()
     reveal(room, players[2].id, 'answer')
     reveal(room, players[2].id, 'question')
-    reveal(room, players[0].id, 'answer')
+    reveal(room, players[0].id, 'finish')
 
     expect(room.phase).toBe('completed')
   })
@@ -287,7 +318,7 @@ describe('card distribution and reveal sequence', () => {
     startRound(room)
     submitForEveryone(room, players)
     distributeCards(room, () => 0.4)
-    reveal(room, players[0].id, 'question')
+    reveal(room, players[0].id, 'go')
     room.players[1].connected = false
     room.players[1].disconnectedAt = 1000
     pauseRound(room, 31_000)
@@ -296,7 +327,7 @@ describe('card distribution and reveal sequence', () => {
     resumeRound(room)
 
     expect(room.phase).toBe('revealing')
-    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'answer' })
+    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'finish' })
   })
 
   it('requires remaining players to reconnect before resuming', () => {
@@ -304,7 +335,7 @@ describe('card distribution and reveal sequence', () => {
     startRound(room)
     submitForEveryone(room, players)
     distributeCards(room, () => 0.4)
-    reveal(room, players[0].id, 'question')
+    reveal(room, players[0].id, 'go')
     pauseRound(room)
     room.players[1].connected = false
 

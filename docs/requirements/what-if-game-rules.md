@@ -95,18 +95,19 @@ The online version uses the same imaginative, mismatched Question/Answer reveal 
 - A room can host multiple rounds. New players may join between rounds and during card submission, but not after cards are shuffled.
 - Rooms expire when empty.
 
-### Online cards and reveal sequence
+### Online cards and turn-based reveal sequence
 
 - Each player submits one hidden card containing both a question and an answer. The question must begin with “What if…”.
 - Each question and answer is limited to 500 characters.
 - Once all active players have submitted, show a Shuffle cards button to every active player. Any active player may press it to shuffle and assign whole cards so nobody receives their own; the reveal phase begins, and the room no longer accepts new players until the next between-round period.
-- The starting player reveals the Question on their assigned card.
-- The next player reveals the Answer on their own assigned card, then reveals the Question on that same card. Continue in room order.
-- The starting player's Answer is revealed last, closing the chain. Every active player reveals one Answer to complete the round.
-- Questions and answers are stored together on a card, but the read-aloud pairing is across successive players: one player's Question is followed by the next player's Answer.
-- Keep each card's author name attached to it as the card is shuffled and assigned. Hide authorship until the card's first field is revealed, then identify the author alongside each revealed field from that card.
+- After cards are shuffled, every active player may press Go. The first player to do so becomes the starter and publicly reveals the Question on their assigned card.
+- Every active player other than the starter who has not yet taken an Answer turn may press Answer. The first player to press it becomes the current reader and sees the Answer on their assigned card privately; all other players must wait.
+- The current reader presses Question when ready. This publicly reveals the Question on that reader's assigned card and unlocks Answer for the remaining players who have not yet taken a turn.
+- Continue until every active player other than the starter has answered. The starter then sees the Answer on their assigned card privately and presses Finish. Finish completes the round and makes all answers visible to everyone.
+- Questions and answers are stored together on a card, but the read-aloud pairing is across successive players: a public Question is followed by another player's privately read Answer, then that reader's public Question.
+- Keep each card's author name attached to it as the card is shuffled and assigned. Show authorship to the current reader with a private Answer; reveal it to everyone when the card's Question is made public. Show all answer authors with their Answers after Finish.
 - Card assignment changes only which card a player reads; it never changes the player's identity, nickname, or browser session.
-- Keep the final revealed Answer and completed reveal sequence visible until an active player chooses the next action.
+- Keep the completed reveal sequence, including all answers, visible until an active player chooses the next action. Any active player may choose New Round or end the game.
 
 ### Ending and reviewing online games
 

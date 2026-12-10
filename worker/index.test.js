@@ -340,11 +340,10 @@ describe('active room directory', () => {
     expect(state).toMatchObject({
       phase: 'revealing',
       reveals: [],
-      myCard: {
-        question: expect.any(String),
-        answer: expect.any(String),
-      },
+      canGo: true,
+      myAnswer: null,
     })
+    expect(state).not.toHaveProperty('myCard')
     const rejectedJoin = await room.fetch(new Request('https://room.internal/action', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -359,6 +358,113 @@ describe('active room directory', () => {
       const card = room.room.cards.find((item) => item.id === room.room.assignments[player.id])
       expect(card.authorId).not.toBe(player.id)
     }
+  })
+
+  it('keeps answers private to their reader until the starter finishes the round', async () => {
+    const directory = new RoomDirectory(createContext())
+    const room = new Room(createContext(), {
+      ROOM_DIRECTORY: createDirectoryBinding(directory),
+    })
+    const initialized = await room.fetch(new Request('https://room.internal/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        roomId: '00000000-0000-0000-0000-000000000010',
+        roomName: 'Private Answers',
+        nickname: 'Host Player',
+      }),
+    }))
+    const { player: host } = await initialized.json()
+    const joined = await room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'join', nickname: 'Guest Player' }),
+    }))
+    const { player: guest } = await joined.json()
+    const act = (player, action, fields = {}) => room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ...player, ...fields }),
+    }))
+
+    await act(host, 'start-round')
+    await act(host, 'submit', {
+      question: 'What if the clouds were made of popcorn?',
+      answer: 'HOST_PRIVATE_ANSWER',
+    })
+    await act(guest, 'submit', {
+      question: 'What if the ocean turned purple?',
+      answer: 'GUEST_PRIVATE_ANSWER',
+    })
+    const shuffled = await act(host, 'shuffle-cards')
+    expect((await shuffled.json()).state).toMatchObject({
+      phase: 'revealing',
+      canGo: true,
+      canAnswer: false,
+      myAnswer: null,
+    })
+
+    const goResponse = await act(host, 'reveal', { type: 'go' })
+    expect((await goResponse.json()).state).toMatchObject({
+      starterId: host.playerId,
+      canAnswer: false,
+      reveals: [expect.objectContaining({ type: 'question' })],
+    })
+    const guestWaiting = await room.fetch(new Request(
+      `https://room.internal/state?playerId=${guest.playerId}&token=${guest.token}`,
+    ))
+    expect((await guestWaiting.json()).state.canAnswer).toBe(true)
+
+    const claimResponse = await act(guest, 'reveal', { type: 'answer' })
+    const readerState = (await claimResponse.json()).state
+    expect(readerState.myAnswer).toMatchObject({
+      type: 'answer',
+      text: 'HOST_PRIVATE_ANSWER',
+    })
+    expect(readerState.reveals.map(({ type }) => type)).toEqual(['question'])
+    const hostReadingState = await room.fetch(new Request(
+      `https://room.internal/state?playerId=${host.playerId}&token=${host.token}`,
+    ))
+    const hostReadingPayload = (await hostReadingState.json()).state
+    expect(hostReadingPayload.myAnswer).toBeNull()
+    expect(JSON.stringify(hostReadingPayload)).not.toContain('HOST_PRIVATE_ANSWER')
+    expect((await act(host, 'reveal', { type: 'answer' })).status).toBe(400)
+
+    const questionResponse = await act(guest, 'reveal', { type: 'question' })
+    expect((await questionResponse.json()).state).toMatchObject({
+      nextReveal: { playerId: host.playerId, type: 'finish' },
+      myAnswer: null,
+      reveals: [
+        expect.objectContaining({ type: 'question' }),
+        expect.objectContaining({ type: 'question' }),
+      ],
+    })
+    const starterStateResponse = await room.fetch(new Request(
+      `https://room.internal/state?playerId=${host.playerId}&token=${host.token}`,
+    ))
+    const starterState = (await starterStateResponse.json()).state
+    expect(starterState.canFinish).toBe(true)
+    expect(starterState.myAnswer.text).toBe('GUEST_PRIVATE_ANSWER')
+    expect((await act(guest, 'reveal', { type: 'finish' })).status).toBe(400)
+
+    const finished = await act(host, 'reveal', { type: 'finish' })
+    const completedState = (await finished.json()).state
+    expect(completedState.phase).toBe('completed')
+    expect(completedState.myAnswer).toBeNull()
+    expect(completedState.reveals.map(({ type }) => type)).toEqual([
+      'question',
+      'answer',
+      'question',
+      'answer',
+    ])
+    expect(completedState.reveals.map(({ text }) => text)).toContain('HOST_PRIVATE_ANSWER')
+    expect(completedState.reveals.map(({ text }) => text)).toContain('GUEST_PRIVATE_ANSWER')
+
+    const nextRound = await act(guest, 'begin-next-round')
+    expect((await nextRound.json()).state).toMatchObject({
+      phase: 'lobby',
+      history: [expect.objectContaining({ roundNumber: 1 })],
+    })
   })
 
   it('atomically rejects duplicate active room names ignoring case and surrounding spaces', async () => {

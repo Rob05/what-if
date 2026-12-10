@@ -3,42 +3,32 @@ import { getRevealCardField } from '../src/reveal-view.js'
 
 const room = {
   phase: 'revealing',
-  myCard: {
-    question: 'What if the stars were made of candy?',
-    answer: 'Then the moon would ask for a bite.',
-  },
+  myAnswer: null,
   nextReveal: null,
   reveals: [],
 }
 
 describe('reveal card view', () => {
-  it('lets a player preview only the field due on their turn', () => {
+  it('shows the answer only when the server includes the current player’s private answer', () => {
     expect(getRevealCardField({
       ...room,
-      nextReveal: { playerId: 'player-1', type: 'answer' },
-      reveals: [{ type: 'question', text: 'A public question' }],
-    }, 'player-1')).toEqual({
+      myAnswer: {
+        text: 'Then the moon would ask for a bite.',
+        authorNickname: 'Card author',
+      },
+    })).toEqual({
       type: 'answer',
       text: 'Then the moon would ask for a bite.',
+      authorNickname: 'Card author',
     })
   })
 
-  it('keeps the assigned card hidden while another player is revealing', () => {
+  it('does not expose an answer to another player or outside the reveal phase', () => {
+    expect(getRevealCardField(room)).toBeNull()
     expect(getRevealCardField({
       ...room,
-      nextReveal: { playerId: 'player-2', type: 'question' },
-      reveals: [{ type: 'question', text: 'A public question' }],
-    }, 'player-1')).toBeNull()
-  })
-
-  it('allows any player to choose the first question', () => {
-    expect(getRevealCardField(room, 'player-1')).toEqual({
-      type: 'question',
-      text: 'What if the stars were made of candy?',
-    })
-  })
-
-  it('does not expose the dealt card outside the reveal phase', () => {
-    expect(getRevealCardField({ ...room, phase: 'submitting' }, 'player-1')).toBeNull()
+      phase: 'completed',
+      myAnswer: { text: 'A private answer', authorNickname: 'Card author' },
+    })).toBeNull()
   })
 })

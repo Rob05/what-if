@@ -1,6 +1,6 @@
 # What If?
 
-A live, room-based version of the What If? party game. Players join a room by QR code or invite link, submit a Question and Answer card, then reveal cards in a shared, mismatched sequence.
+A live, room-based version of the What If? party game. Players join a room by QR code or invite link, submit and shuffle Question and Answer cards, then take turns revealing Questions and privately reading Answers. The starter reveals all Answers to the room when they finish the round.
 
 ## Requirements
 

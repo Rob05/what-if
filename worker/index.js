@@ -533,12 +533,10 @@ export class Room {
     }
 
     const active = activePlayers(room)
-    const assignedCardId = playerId ? room.assignments[playerId] : null
-    const assignedCard = assignedCardId
-      ? room.cards.find((card) => card.id === assignedCardId)
-      : null
     const player = playerId ? room.players.find((item) => item.id === playerId) : null
     const submittedIds = new Set(room.cards.map((card) => card.authorId))
+    const answeredPlayerIds = new Set(room.answeredPlayerIds)
+    const canReveal = room.phase === 'revealing'
 
     return {
       id: room.id,
@@ -559,12 +557,28 @@ export class Room {
       nextReveal: room.nextReveal,
       starterId: room.starterId,
       reveals: room.reveals,
+      canGo: canReveal && !room.starterId,
+      canAnswer: canReveal
+        && Boolean(player)
+        && Boolean(room.starterId)
+        && player.id !== room.starterId
+        && !room.nextReveal
+        && !answeredPlayerIds.has(player.id),
+      canQuestion: canReveal
+        && room.nextReveal?.playerId === playerId
+        && room.nextReveal.type === 'question',
+      canFinish: canReveal
+        && room.nextReveal?.playerId === playerId
+        && room.nextReveal.type === 'finish',
+      myAnswer: canReveal && room.currentAnswer?.playerId === playerId
+        ? {
+          type: 'answer',
+          text: room.currentAnswer.text,
+          authorNickname: room.currentAnswer.authorNickname,
+        }
+        : null,
       pausedAt: room.pausedAt,
       myPlayerId: player?.id ?? null,
-      myCard: assignedCard ? {
-        question: assignedCard.question,
-        answer: assignedCard.answer,
-      } : null,
       hasSubmitted: player ? room.phase === 'submitting' && submittedIds.has(player.id) : false,
     }
   }

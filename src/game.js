@@ -50,12 +50,12 @@ export function createRoom(roomId, now = Date.now(), roomName = null) {
     players: [],
     cards: [],
     assignments: {},
-    revealOrder: [],
     starterId: null,
     nextReveal: null,
     reveals: [],
+    answerReveals: [],
+    currentAnswer: null,
     answeredPlayerIds: [],
-    questionedPlayerIds: [],
     pausedAt: null,
   }
 }
@@ -101,12 +101,12 @@ export function startRound(room) {
   room.roundNumber += 1
   room.cards = []
   room.assignments = {}
-  room.revealOrder = []
   room.starterId = null
   room.nextReveal = null
   room.reveals = []
+  room.answerReveals = []
+  room.currentAnswer = null
   room.answeredPlayerIds = []
-  room.questionedPlayerIds = []
   room.pausedAt = null
 }
 
@@ -179,17 +179,20 @@ export function distributeCards(room, random = Math.random) {
   }
 
   const cardsByAuthor = new Map(room.cards.map((card) => [card.authorId, card]))
-  const recipients = activePlayers(room)
-  const shuffled = [...recipients]
+  const shuffled = [...activePlayers(room)]
 
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
-    const swapIndex = Math.floor(random() * index)
+    const swapIndex = Math.min(index, Math.floor(random() * (index + 1)))
     ;[shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[index]]
   }
 
+  const offset = Math.min(
+    shuffled.length - 1,
+    1 + Math.floor(random() * (shuffled.length - 1)),
+  )
   room.assignments = Object.fromEntries(
-    recipients.map((recipient, index) => {
-      const card = cardsByAuthor.get(shuffled[index].id)
+    shuffled.map((recipient, index) => {
+      const card = cardsByAuthor.get(shuffled[(index + offset) % shuffled.length].id)
       return [recipient.id, card.id]
     }),
   )
@@ -197,68 +200,60 @@ export function distributeCards(room, random = Math.random) {
 }
 
 export function reveal(room, playerId, type) {
-  const player = requireActivePlayer(room, playerId)
+  requireActivePlayer(room, playerId)
   if (room.phase !== 'revealing') {
     throw new Error('There is nothing to reveal right now.')
   }
-  if (!['question', 'answer'].includes(type)) {
-    throw new Error('Choose a valid card field to reveal.')
-  }
-  if (room.nextReveal) {
-    if (room.nextReveal.playerId !== playerId || room.nextReveal.type !== type) {
-      throw new Error(`It is not your turn to reveal the ${type}.`)
-    }
-  } else if (type !== 'question') {
-    throw new Error('The round must begin with a question.')
+  if (!['go', 'answer', 'question', 'finish'].includes(type)) {
+    throw new Error('Choose a valid round action.')
   }
 
-  const cardId = room.assignments[playerId]
-  const card = room.cards.find((item) => item.id === cardId)
-  if (!card) {
-    throw new Error('Your assigned card is no longer in play.')
-  }
-  const author = room.players.find((item) => item.id === card.authorId)
-  if (!author) {
-    throw new Error('The author of your assigned card could not be found.')
-  }
-  if (!room.starterId) {
+  if (type === 'go') {
+    if (room.starterId) {
+      throw new Error('A player has already chosen to go first.')
+    }
     room.starterId = playerId
-    room.revealOrder = activePlayers(room).map((activePlayer) => activePlayer.id)
+    room.reveals.push(createReveal(room, playerId, 'question'))
+    return
   }
 
-  room.reveals.push({
-    playerId,
-    nickname: player.nickname,
-    authorId: card.authorId,
-    authorNickname: card.authorNickname ?? author.nickname,
-    type,
-    text: card[type],
-  })
-  if (type === 'question') {
-    addOnce(room.questionedPlayerIds, playerId)
-    const nextPlayerId = findNextUnanswered(room, playerId)
-    if (nextPlayerId) {
-      room.nextReveal = { playerId: nextPlayerId, type: 'answer' }
-    } else {
-      completeRound(room)
-    }
-  } else {
-    addOnce(room.answeredPlayerIds, playerId)
-    if (allActivePlayersAnswered(room)) {
-      room.phase = 'completed'
-      room.nextReveal = null
-      room.starterId = null
-    } else if (!room.questionedPlayerIds.includes(playerId)) {
-      room.nextReveal = { playerId, type: 'question' }
-    } else {
-      const nextPlayerId = findNextUnanswered(room, playerId)
-      if (nextPlayerId) {
-        room.nextReveal = { playerId: nextPlayerId, type: 'answer' }
-      } else {
-        completeRound(room)
-      }
-    }
+  if (!room.starterId) {
+    throw new Error('A player must select Go before the round can continue.')
   }
+
+  if (type === 'answer') {
+    if (playerId === room.starterId) {
+      throw new Error('The starting player reads their Answer at the end of the round.')
+    }
+    if (room.answeredPlayerIds.includes(playerId)) {
+      throw new Error('You have already taken your Answer turn.')
+    }
+    if (room.nextReveal || room.currentAnswer) {
+      throw new Error('Wait until the current player advances before choosing Answer.')
+    }
+    room.currentAnswer = createReveal(room, playerId, 'answer')
+    room.nextReveal = { playerId, type: 'question' }
+    return
+  }
+
+  if (room.nextReveal?.playerId !== playerId || room.nextReveal.type !== type) {
+    throw new Error(`It is not your turn to select ${type === 'finish' ? 'Finish' : 'Question'}.`)
+  }
+
+  if (type === 'question') {
+    room.reveals.push(createReveal(room, playerId, 'question'))
+    room.answerReveals.push(room.currentAnswer)
+    room.currentAnswer = null
+    room.nextReveal = null
+    addOnce(room.answeredPlayerIds, playerId)
+    offerNextAnswerOrFinish(room)
+    return
+  }
+
+  room.answerReveals.push(room.currentAnswer)
+  room.currentAnswer = null
+  addOnce(room.answeredPlayerIds, playerId)
+  completeRound(room)
 }
 
 export function pauseRound(room, now = Date.now()) {
@@ -299,20 +294,25 @@ export function removePlayer(room, playerId) {
   }
   if (['revealing', 'paused'].includes(room.phase) && room.assignments[playerId]) {
     delete room.assignments[playerId]
-    if (room.nextReveal?.playerId === playerId) {
-      if (!room.reveals.length && room.questionedPlayerIds.length === 0) {
+    if (room.starterId === playerId) {
+      room.currentAnswer = null
+      room.nextReveal = null
+      if (room.reveals.length) {
+        completeRound(room)
+      } else {
         room.starterId = null
-        room.revealOrder = activePlayers(room).map((activePlayer) => activePlayer.id)
+      }
+    } else if (room.nextReveal?.playerId === playerId) {
+      if (room.nextReveal.type === 'question') {
+        room.currentAnswer = null
         room.nextReveal = null
       } else {
-        const nextPlayerId = findNextUnanswered(room, playerId)
-        room.nextReveal = nextPlayerId
-          ? { playerId: nextPlayerId, type: 'answer' }
-          : null
-        if (!nextPlayerId) {
-          completeRound(room)
-        }
+        room.nextReveal = null
       }
+    }
+    room.answeredPlayerIds = room.answeredPlayerIds.filter((id) => id !== playerId)
+    if (['revealing', 'paused'].includes(room.phase) && room.starterId && !room.nextReveal) {
+      offerNextAnswerOrFinish(room)
     }
   }
 }
@@ -340,27 +340,38 @@ export function requireActivePlayer(room, playerId) {
   return player
 }
 
-function findNextUnanswered(room, afterPlayerId) {
-  const answered = new Set(room.answeredPlayerIds)
-  const activeIds = new Set(activePlayers(room).map((player) => player.id))
-  const order = room.revealOrder.filter((playerId) => activeIds.has(playerId))
-  if (!order.length) {
-    return null
+function createReveal(room, playerId, type) {
+  const player = requireActivePlayer(room, playerId)
+  const cardId = room.assignments[playerId]
+  const card = room.cards.find((item) => item.id === cardId)
+  if (!card) {
+    throw new Error('Your assigned card is no longer in play.')
   }
-
-  const startIndex = Math.max(0, order.indexOf(afterPlayerId))
-  for (let offset = 1; offset <= order.length; offset += 1) {
-    const playerId = order[(startIndex + offset) % order.length]
-    if (!answered.has(playerId)) {
-      return playerId
-    }
+  const author = room.players.find((item) => item.id === card.authorId)
+  if (!author) {
+    throw new Error('The author of your assigned card could not be found.')
   }
-  return null
+  return {
+    playerId,
+    nickname: player.nickname,
+    authorId: card.authorId,
+    authorNickname: card.authorNickname ?? author.nickname,
+    type,
+    text: card[type],
+  }
 }
 
-function allActivePlayersAnswered(room) {
+function offerNextAnswerOrFinish(room) {
   const answered = new Set(room.answeredPlayerIds)
-  return activePlayers(room).every((player) => answered.has(player.id))
+  const nextAnswerer = activePlayers(room).find(
+    (player) => player.id !== room.starterId && !answered.has(player.id),
+  )
+  if (nextAnswerer) {
+    return
+  }
+
+  room.currentAnswer = createReveal(room, room.starterId, 'answer')
+  room.nextReveal = { playerId: room.starterId, type: 'finish' }
 }
 
 function addOnce(list, value) {
@@ -370,9 +381,19 @@ function addOnce(list, value) {
 }
 
 function completeRound(room) {
+  const questions = room.reveals.filter((reveal) => reveal.type === 'question')
+  const answers = [...room.answerReveals]
+  if (room.currentAnswer) {
+    answers.push(room.currentAnswer)
+  }
+  room.reveals = questions.flatMap((question, index) => {
+    const answer = answers[index]
+    return answer ? [question, answer] : [question]
+  })
   room.phase = 'completed'
   room.nextReveal = null
-  room.starterId = null
+  room.currentAnswer = null
+  room.answerReveals = []
   room.pausedAt = null
 }
 
@@ -391,11 +412,11 @@ function archiveCompletedRound(room) {
 function resetRound(room) {
   room.cards = []
   room.assignments = {}
-  room.revealOrder = []
   room.starterId = null
   room.nextReveal = null
   room.reveals = []
+  room.answerReveals = []
+  room.currentAnswer = null
   room.answeredPlayerIds = []
-  room.questionedPlayerIds = []
   room.pausedAt = null
 }
