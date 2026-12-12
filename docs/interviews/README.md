@@ -4,6 +4,7 @@ Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-top
 
 ## 2026-12-12
 
+- [Monitor player chips](2026-12-12-monitor-player-chips.md) — Show the monitor roster as chips and mark only the player currently taking a turn as active.
 - [Active room directory](2026-12-12-active-room-directory.md) — Show all active rooms in a table with player counts and adjacent Join room/View actions for the room monitor.
 - [Final Answer reveal](2026-12-12-final-answer-reveal.md) — Replace the starter’s final Finish action with Answer and show the final reveal on the monitor.
 - [Automatic next-round start](2026-12-12-automatic-next-round.md) — Start card submission immediately on New Round and allow new players to join until Shuffle.

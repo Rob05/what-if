@@ -719,6 +719,9 @@ export class Room {
         submitted: room.phase === 'submitting'
           && room.cards.some((card) => card.authorId === player.id),
       })),
+      currentTurnPlayerId: room.phase === 'revealing'
+        ? room.nextReveal?.playerId ?? null
+        : null,
       allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
       currentQuestion: currentQuestion?.type === 'question' ? visibleField(currentQuestion) : null,
       waitingForAnswer: room.phase === 'revealing' && room.nextReveal?.type === 'answer'

@@ -902,17 +902,19 @@ function MonitorPage({ roomId, onLeave }) {
   )
 }
 
-function MonitorDisplay({ state }) {
+export function MonitorDisplay({ state }) {
   const roomName = state.roomName ?? `Room ${shortRoomId(state.id)}`
 
   return (
     <section className="monitor-display" aria-live="polite">
       <p className="eyebrow">{roomName} · ROOM MONITOR</p>
+      <MonitorRoster
+        players={state.players}
+        activePlayerId={state.currentTurnPlayerId}
+        showSubmissionStatus={state.phase === 'submitting'}
+      />
       {state.phase === 'lobby' && (
-        <>
-          <h1>Waiting for players to join</h1>
-          <MonitorRoster players={state.players} />
-        </>
+        <h1>Waiting for players to join</h1>
       )}
       {state.phase === 'submitting' && (
         <>
@@ -926,7 +928,6 @@ function MonitorDisplay({ state }) {
               ? 'Waiting for the cards to be shuffled.'
               : 'Waiting for everyone to submit their card.'}
           </p>
-          <MonitorRoster players={state.players} showSubmissionStatus />
         </>
       )}
       {state.phase === 'revealing' && (
@@ -960,12 +961,23 @@ function MonitorDisplay({ state }) {
   )
 }
 
-function MonitorRoster({ players, showSubmissionStatus = false }) {
+function MonitorRoster({
+  players,
+  activePlayerId,
+  showSubmissionStatus = false,
+}) {
   return (
     <ul className="monitor-roster">
       {players.map((player) => (
-        <li key={player.id}>
-          <span>{player.nickname}</span>
+        <li
+          key={player.id}
+          className={`monitor-player-chip ${player.id === activePlayerId ? 'is-active' : 'is-inactive'}`}
+          aria-label={`${player.nickname}, ${player.id === activePlayerId ? 'active' : 'inactive'}`}
+        >
+          <span className="monitor-player-name">{player.nickname}</span>
+          <span className="monitor-player-state">
+            {player.id === activePlayerId ? 'Active' : 'Inactive'}
+          </span>
           {showSubmissionStatus && (
             <span className={player.submitted ? 'monitor-submitted' : 'monitor-pending'}>
               {player.submitted ? 'Card submitted' : 'Still writing'}

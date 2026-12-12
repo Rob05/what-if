@@ -1370,40 +1370,52 @@ p {
 }
 
 .monitor-roster {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  gap: 12px;
-  margin: 20px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 32px;
   padding: 0;
   list-style: none;
 }
 
-.monitor-roster li {
+.monitor-roster .monitor-player-chip {
   display: flex;
-  min-height: 74px;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 16px 20px;
+  gap: 8px;
+  padding: 9px 13px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 999px;
   background: var(--paper);
-  font-size: clamp(16px, 2vw, 22px);
+  font-size: 14px;
+}
+
+.monitor-player-chip.is-active {
+  border-color: #38764d;
+  background: #e8f3eb;
+}
+
+.monitor-player-chip.is-inactive {
+  color: var(--muted);
+}
+
+.monitor-player-name {
   font-weight: 700;
 }
 
-.monitor-roster li span:last-child {
+.monitor-player-state,
+.monitor-roster .monitor-submitted,
+.monitor-roster .monitor-pending {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-  text-align: right;
 }
 
-.monitor-roster li .monitor-submitted {
+.monitor-player-chip.is-active .monitor-player-state,
+.monitor-roster .monitor-submitted {
   color: #38764d;
 }
 
-.monitor-roster li .monitor-pending {
+.monitor-roster .monitor-pending {
   color: #a64b20;
 }
 
@@ -1472,11 +1484,6 @@ p {
 @media (max-width: 600px) {
   .monitor-field p {
     letter-spacing: -1px;
-  }
-
-  .monitor-roster li {
-    min-height: 64px;
-    padding: 13px 15px;
   }
 
   .monitor-access {

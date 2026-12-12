@@ -158,9 +158,11 @@ describe('read-only room monitor', () => {
       'Host Player',
       'Guest Player',
     ])
+    expect((await monitorState()).currentTurnPlayerId).toBeNull()
 
     await act(host, 'start-round')
     expect((await monitorState()).players.every((player) => !player.submitted)).toBe(true)
+    expect((await monitorState()).currentTurnPlayerId).toBeNull()
     await act(host, 'submit', {
       question: 'What if the clouds were made of popcorn?',
       answer: 'HOST_CARD_ANSWER',
@@ -181,10 +183,12 @@ describe('read-only room monitor', () => {
     expect(await monitorState()).toMatchObject({
       phase: 'revealing',
       currentQuestion: null,
+      currentTurnPlayerId: null,
     })
 
     await act(host, 'reveal', { type: 'go' })
     const questionState = await monitorState()
+    expect(questionState.currentTurnPlayerId).toBeNull()
     expect(questionState.currentQuestion).toMatchObject({
       playerNickname: 'Host Player',
       text: expect.any(String),
@@ -193,6 +197,7 @@ describe('read-only room monitor', () => {
 
     await act(guest, 'reveal', { type: 'answer' })
     const answerState = await monitorState()
+    expect(answerState.currentTurnPlayerId).toBe(guest.playerId)
     const visibleAnswer = room.room.currentAnswer.text
     expect(answerState.currentAnswer).toMatchObject({
       playerNickname: 'Guest Player',
@@ -213,6 +218,7 @@ describe('read-only room monitor', () => {
     expect(nextQuestionState).toMatchObject({
       waitingForAnswer: 'Host Player',
       currentAnswer: null,
+      currentTurnPlayerId: host.playerId,
     })
     const starterFinalAnswer = room.room.currentAnswer.text
     expect(JSON.stringify(nextQuestionState)).not.toContain(starterFinalAnswer)
@@ -221,6 +227,7 @@ describe('read-only room monitor', () => {
     await act(host, 'reveal', { type: 'answer' })
     const completedState = await monitorState()
     expect(completedState.phase).toBe('completed')
+    expect(completedState.currentTurnPlayerId).toBeNull()
     expect(completedState.currentQuestion).toBeNull()
     expect(completedState.currentAnswer).toBeNull()
     expect(completedState.finalPair.question.playerNickname).toBe('Guest Player')
