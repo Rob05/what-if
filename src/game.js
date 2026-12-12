@@ -114,10 +114,15 @@ export function beginNextRound(room) {
   if (room.phase !== 'completed') {
     throw new Error('The round is not complete.')
   }
+  if (activePlayers(room).length < MIN_PLAYERS) {
+    throw new Error(`At least ${MIN_PLAYERS} active players are required to start a round.`)
+  }
+
   archiveCompletedRound(room)
   resetRound(room)
   room.phase = 'lobby'
   room.gameEnded = false
+  startRound(room)
 }
 
 export function endGame(room) {
@@ -204,7 +209,7 @@ export function reveal(room, playerId, type) {
   if (room.phase !== 'revealing') {
     throw new Error('There is nothing to reveal right now.')
   }
-  if (!['go', 'answer', 'question', 'finish'].includes(type)) {
+  if (!['go', 'answer', 'question'].includes(type)) {
     throw new Error('Choose a valid round action.')
   }
 
@@ -222,8 +227,21 @@ export function reveal(room, playerId, type) {
   }
 
   if (type === 'answer') {
+    if (room.nextReveal?.type === 'answer') {
+      if (room.nextReveal.playerId !== playerId) {
+        throw new Error('It is not your turn to reveal the final Answer.')
+      }
+      if (!room.currentAnswer || room.currentAnswer.playerId !== playerId) {
+        throw new Error('The final Answer is not available.')
+      }
+      room.answerReveals.push(room.currentAnswer)
+      room.currentAnswer = null
+      addOnce(room.answeredPlayerIds, playerId)
+      completeRound(room)
+      return
+    }
     if (playerId === room.starterId) {
-      throw new Error('The starting player reads their Answer at the end of the round.')
+      throw new Error('The starting player reveals their Answer at the end of the round.')
     }
     if (room.answeredPlayerIds.includes(playerId)) {
       throw new Error('You have already taken your Answer turn.')
@@ -237,23 +255,16 @@ export function reveal(room, playerId, type) {
   }
 
   if (room.nextReveal?.playerId !== playerId || room.nextReveal.type !== type) {
-    throw new Error(`It is not your turn to select ${type === 'finish' ? 'Finish' : 'Question'}.`)
+    throw new Error(`It is not your turn to select Question.`)
   }
 
-  if (type === 'question') {
-    room.reveals.push(createReveal(room, playerId, 'question'))
-    room.answerReveals.push(room.currentAnswer)
-    room.currentAnswer = null
-    room.nextReveal = null
-    addOnce(room.answeredPlayerIds, playerId)
-    offerNextAnswerOrFinish(room)
-    return
-  }
-
+  room.reveals.push(createReveal(room, playerId, 'question'))
   room.answerReveals.push(room.currentAnswer)
   room.currentAnswer = null
+  room.nextReveal = null
   addOnce(room.answeredPlayerIds, playerId)
-  completeRound(room)
+  offerNextAnswerOrStarterAnswer(room)
+  return
 }
 
 export function pauseRound(room, now = Date.now()) {
@@ -312,7 +323,7 @@ export function removePlayer(room, playerId) {
     }
     room.answeredPlayerIds = room.answeredPlayerIds.filter((id) => id !== playerId)
     if (['revealing', 'paused'].includes(room.phase) && room.starterId && !room.nextReveal) {
-      offerNextAnswerOrFinish(room)
+      offerNextAnswerOrStarterAnswer(room)
     }
   }
 }
@@ -361,7 +372,7 @@ function createReveal(room, playerId, type) {
   }
 }
 
-function offerNextAnswerOrFinish(room) {
+function offerNextAnswerOrStarterAnswer(room) {
   const answered = new Set(room.answeredPlayerIds)
   const nextAnswerer = activePlayers(room).find(
     (player) => player.id !== room.starterId && !answered.has(player.id),
@@ -371,7 +382,7 @@ function offerNextAnswerOrFinish(room) {
   }
 
   room.currentAnswer = createReveal(room, room.starterId, 'answer')
-  room.nextReveal = { playerId: room.starterId, type: 'finish' }
+  room.nextReveal = { playerId: room.starterId, type: 'answer' }
 }
 
 function addOnce(list, value) {

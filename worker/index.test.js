@@ -360,7 +360,7 @@ describe('active room directory', () => {
     }
   })
 
-  it('keeps answers private to their reader until the starter finishes the round', async () => {
+  it('keeps answers private to their reader until the starter reveals the final Answer', async () => {
     const directory = new RoomDirectory(createContext())
     const room = new Room(createContext(), {
       ROOM_DIRECTORY: createDirectoryBinding(directory),
@@ -432,7 +432,7 @@ describe('active room directory', () => {
 
     const questionResponse = await act(guest, 'reveal', { type: 'question' })
     expect((await questionResponse.json()).state).toMatchObject({
-      nextReveal: { playerId: host.playerId, type: 'finish' },
+      nextReveal: { playerId: host.playerId, type: 'answer' },
       myAnswer: null,
       reveals: [
         expect.objectContaining({ type: 'question' }),
@@ -443,12 +443,19 @@ describe('active room directory', () => {
       `https://room.internal/state?playerId=${host.playerId}&token=${host.token}`,
     ))
     const starterState = (await starterStateResponse.json()).state
-    expect(starterState.canFinish).toBe(true)
+    expect(starterState.canAnswer).toBe(true)
     expect(starterState.myAnswer.text).toBe('GUEST_PRIVATE_ANSWER')
-    expect((await act(guest, 'reveal', { type: 'finish' })).status).toBe(400)
+    const guestFinalWaitingResponse = await room.fetch(new Request(
+      `https://room.internal/state?playerId=${guest.playerId}&token=${guest.token}`,
+    ))
+    const guestFinalWaitingState = (await guestFinalWaitingResponse.json()).state
+    expect(guestFinalWaitingState.myAnswer).toBeNull()
+    expect(JSON.stringify(guestFinalWaitingState)).not.toContain('GUEST_PRIVATE_ANSWER')
+    expect((await act(host, 'reveal', { type: 'finish' })).status).toBe(400)
+    expect((await act(guest, 'reveal', { type: 'answer' })).status).toBe(400)
 
-    const finished = await act(host, 'reveal', { type: 'finish' })
-    const completedState = (await finished.json()).state
+    const completed = await act(host, 'reveal', { type: 'answer' })
+    const completedState = (await completed.json()).state
     expect(completedState.phase).toBe('completed')
     expect(completedState.myAnswer).toBeNull()
     expect(completedState.reveals.map(({ type }) => type)).toEqual([
@@ -460,9 +467,26 @@ describe('active room directory', () => {
     expect(completedState.reveals.map(({ text }) => text)).toContain('HOST_PRIVATE_ANSWER')
     expect(completedState.reveals.map(({ text }) => text)).toContain('GUEST_PRIVATE_ANSWER')
 
+    const lateJoin = await room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'join', nickname: 'New Player' }),
+    }))
+    const { player: newPlayer, state: betweenRoundsState } = await lateJoin.json()
+    expect(betweenRoundsState).toMatchObject({
+      phase: 'completed',
+      players: expect.arrayContaining([
+        expect.objectContaining({ id: newPlayer.playerId, nickname: 'New Player' }),
+      ]),
+    })
+
     const nextRound = await act(guest, 'begin-next-round')
     expect((await nextRound.json()).state).toMatchObject({
-      phase: 'lobby',
+      phase: 'submitting',
+      allSubmitted: false,
+      players: expect.arrayContaining([
+        expect.objectContaining({ id: newPlayer.playerId, submitted: false }),
+      ]),
       history: [expect.objectContaining({ roundNumber: 1 })],
     })
   })

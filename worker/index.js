@@ -676,15 +676,12 @@ export class Room {
       canAnswer: canReveal
         && Boolean(player)
         && Boolean(room.starterId)
-        && player.id !== room.starterId
-        && !room.nextReveal
-        && !answeredPlayerIds.has(player.id),
+        && (player.id === room.starterId
+          ? room.nextReveal?.playerId === playerId && room.nextReveal.type === 'answer'
+          : !room.nextReveal && !answeredPlayerIds.has(player.id)),
       canQuestion: canReveal
         && room.nextReveal?.playerId === playerId
         && room.nextReveal.type === 'question',
-      canFinish: canReveal
-        && room.nextReveal?.playerId === playerId
-        && room.nextReveal.type === 'finish',
       myAnswer: canReveal && room.currentAnswer?.playerId === playerId
         ? {
           type: 'answer',
@@ -724,7 +721,12 @@ export class Room {
       })),
       allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
       currentQuestion: currentQuestion?.type === 'question' ? visibleField(currentQuestion) : null,
-      currentAnswer: room.currentAnswer ? visibleField(room.currentAnswer) : null,
+      waitingForAnswer: room.phase === 'revealing' && room.nextReveal?.type === 'answer'
+        ? room.players.find((player) => player.id === room.nextReveal.playerId)?.nickname ?? null
+        : null,
+      currentAnswer: room.currentAnswer && room.nextReveal?.type !== 'answer'
+        ? visibleField(room.currentAnswer)
+        : null,
       finalPair: finalQuestion?.type === 'question' && finalAnswer?.type === 'answer'
         ? {
           question: visibleField(finalQuestion),

@@ -2,6 +2,12 @@
 
 Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-topic-slug.md`, using the interview's local date. Add each new entry to the top of this index with its date, topic, outcome, and a link. Do not combine multiple interviews into one long file. If an older interview's date is unknown, keep it clearly marked as undated rather than estimating.
 
+## 2026-12-12
+
+- [Active room directory](2026-12-12-active-room-directory.md) — Show all active rooms in a table with player counts and adjacent Join room/View actions for the room monitor.
+- [Final Answer reveal](2026-12-12-final-answer-reveal.md) — Replace the starter’s final Finish action with Answer and show the final reveal on the monitor.
+- [Automatic next-round start](2026-12-12-automatic-next-round.md) — Start card submission immediately on New Round and allow new players to join until Shuffle.
+
 ## 2026-12-11
 
 - [Live room monitor](2026-12-11-live-room-monitor.md) — Add a read-only room display for lobby/progress and the live Question/Answer sequence, with the current Answer visible on the monitor during its turn.

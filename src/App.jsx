@@ -230,42 +230,11 @@ function HomePage({ onRoomCreated }) {
       </section>
 
       <section className="room-directory" aria-labelledby="room-directory-title">
-        <div className="room-directory-heading">
-          <div>
-            <p className="eyebrow">Come play</p>
-            <h2 id="room-directory-title">Active rooms</h2>
-          </div>
-          <span>{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</span>
-        </div>
-        {roomListError && <p className="error-banner" role="alert">{roomListError}</p>}
-        {rooms.length === 0 ? (
-          <p className="room-directory-empty">No active rooms yet. Start one and invite your friends.</p>
-        ) : (
-          <div className="room-directory-grid">
-            {rooms.map((room) => {
-              const canJoin = ['lobby', 'completed', 'submitting'].includes(room.phase)
-              return (
-                <article className="room-directory-card" key={room.roomId}>
-                  <div className="room-directory-info">
-                    <h3>
-                      {room.roomName ?? `Room ${shortRoomId(room.roomId)}`}
-                      {room.isPrivate && <span className="room-lock" aria-label="Private room">🔒</span>}
-                    </h3>
-                    <p>{room.playerCount} {room.playerCount === 1 ? 'player' : 'players'} · {phaseLabel(room.phase)}</p>
-                  </div>
-                  <button
-                    className="button button-outline button-small"
-                    type="button"
-                    disabled={!canJoin}
-                    onClick={() => onRoomCreated(room.roomId)}
-                  >
-                    {canJoin ? 'Join room' : 'In progress'}
-                  </button>
-                </article>
-              )
-            })}
-          </div>
-        )}
+        <ActiveRoomsDirectory
+          rooms={rooms}
+          roomListError={roomListError}
+          onRoomCreated={onRoomCreated}
+        />
       </section>
 
       {error && <p className="error-banner" role="alert">{error}</p>}
@@ -653,6 +622,72 @@ function RoomPage({ roomId, onLeave }) {
   )
 }
 
+export function ActiveRoomsDirectory({ rooms, roomListError, onRoomCreated }) {
+  return (
+    <>
+      <div className="room-directory-heading">
+        <div>
+          <p className="eyebrow">Come play</p>
+          <h2 id="room-directory-title">Active rooms</h2>
+        </div>
+        <span>{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</span>
+      </div>
+      {roomListError && <p className="error-banner" role="alert">{roomListError}</p>}
+      {rooms.length === 0 ? (
+        <p className="room-directory-empty">No active rooms yet. Start one and invite your friends.</p>
+      ) : (
+        <table className="room-directory-table">
+          <caption className="sr-only">Active rooms, player counts, status, and available actions.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Room</th>
+              <th scope="col">Players</th>
+              <th scope="col">Status</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rooms.map((room) => {
+              const canJoin = ['lobby', 'completed', 'submitting'].includes(room.phase)
+              const roomName = room.roomName ?? `Room ${shortRoomId(room.roomId)}`
+              return (
+                <tr key={room.roomId}>
+                  <td className="room-directory-name">
+                    <span>
+                      {roomName}
+                      {room.isPrivate && <span className="room-lock" aria-label="Private room">🔒</span>}
+                    </span>
+                  </td>
+                  <td data-label="Players">{room.playerCount} {room.playerCount === 1 ? 'player' : 'players'}</td>
+                  <td className="room-directory-status" data-label="Status">{phaseLabel(room.phase)}</td>
+                  <td className="room-directory-actions">
+                    <button
+                      className="button button-outline button-small"
+                      type="button"
+                      disabled={!canJoin}
+                      onClick={() => onRoomCreated(room.roomId)}
+                    >
+                      Join room
+                    </button>
+                    <a
+                      className="button button-outline button-small"
+                      href={`/room/${room.roomId}/monitor`}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      View
+                    </a>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+    </>
+  )
+}
+
 function MonitorPage({ roomId, onLeave }) {
   const [monitorToken, setMonitorToken] = useState(null)
   const [monitorState, setMonitorState] = useState(null)
@@ -896,7 +931,12 @@ function MonitorDisplay({ state }) {
       )}
       {state.phase === 'revealing' && (
         state.currentQuestion ? (
-          <MonitorReveal question={state.currentQuestion} answer={state.currentAnswer} />
+          <>
+            <MonitorReveal question={state.currentQuestion} answer={state.currentAnswer} />
+            {state.waitingForAnswer && (
+              <h1>Waiting on {state.waitingForAnswer} for the answer.</h1>
+            )}
+          </>
         ) : (
           <h1>Waiting for the first player</h1>
         )
@@ -1111,8 +1151,8 @@ function RevealPanel({ room, onReveal }) {
             ? 'Who wants to go first?'
             : action?.type === 'question'
               ? 'Read the answer, then choose Question.'
-              : action?.type === 'finish'
-                ? 'Read the final answer, then finish.'
+              : action?.type === 'answer'
+                ? 'Reveal the final Answer.'
                 : 'Who will answer next?'}
         </h2>
         <p className="stage-copy">
@@ -1120,8 +1160,10 @@ function RevealPanel({ room, onReveal }) {
             ? 'Choose Go. The first player to press it starts by reading their Question.'
             : action?.type === 'question'
               ? `${nicknameFor(room, action.playerId)} is reading an Answer privately.`
-              : action?.type === 'finish'
-                ? `${nicknameFor(room, action.playerId)} is reading the final Answer privately.`
+              : action?.type === 'answer'
+                ? room.canAnswer
+                  ? 'Press Answer to reveal the final Answer on the monitor and complete the round.'
+                  : `${nicknameFor(room, action.playerId)} is reading the final Answer privately.`
                 : room.canAnswer
                   ? 'The first eligible player to choose Answer gets to read it.'
                   : 'Waiting for an eligible player to choose Answer.'}
@@ -1154,17 +1196,16 @@ function RevealPanel({ room, onReveal }) {
             Question
           </button>
         )}
-        {room.canFinish && (
-          <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('finish')}>
-            Finish
-          </button>
-        )}
-        {!room.canGo && !room.canAnswer && !room.canQuestion && !room.canFinish && action && (
+        {!room.canGo && !room.canAnswer && !room.canQuestion && action && (
           <div className="waiting-row">
             <span className="waiting-spinner" aria-hidden="true" />
             <span>
               Waiting for {nicknameFor(room, action.playerId)} to
-              {action.type === 'question' ? ' choose Question…' : ' finish the round…'}
+              {action.type === 'question'
+                ? ' choose Question…'
+                : action.type === 'answer'
+                  ? ' reveal the final Answer…'
+                  : ' choose Answer…'}
             </span>
           </div>
         )}
@@ -1188,7 +1229,7 @@ function RevealPanel({ room, onReveal }) {
             : action
               ? action.type === 'question'
                 ? `${nicknameFor(room, action.playerId)} is reading an Answer and can then reveal their Question.`
-                : `${nicknameFor(room, action.playerId)} is reading the final Answer.`
+                : `${nicknameFor(room, action.playerId)} can reveal the final Answer to complete the round.`
               : room.canAnswer
                 ? 'Answer is open to players who have not taken a turn.'
                 : 'Waiting for the next eligible player.'}
@@ -1210,7 +1251,7 @@ function RevealPanel({ room, onReveal }) {
             ))}
           </ol>
         ) : (
-          <p className="helper-text">Questions appear here as they are revealed. Answers stay private until Finish.</p>
+          <p className="helper-text">Questions appear here as they are revealed. Answers stay private until the round completes.</p>
         )}
       </div>
     </section>
@@ -1285,6 +1326,7 @@ function PausedPanel({ canResume, onResume }) {
 function CompletedPanel({ room, onNextRound, onEndGame }) {
   const [reviewing, setReviewing] = useState(false)
   const finalAnswer = getCompletedFinalAnswer(room)
+  const canStartNextRound = room.players.length >= 2
 
   return (
     <section className="stage-card completed-stage">
@@ -1310,15 +1352,22 @@ function CompletedPanel({ room, onNextRound, onEndGame }) {
             Review round
           </button>
         )}
-        <button className="button button-primary" type="button" onClick={onNextRound}>
+        <button
+          className="button button-primary"
+          type="button"
+          disabled={!canStartNextRound}
+          onClick={onNextRound}
+        >
           New Round
         </button>
         <button className="button button-outline" type="button" onClick={onEndGame}>
-          End game
+          End Game
         </button>
       </div>
       <p className="helper-text">
-        Starting another round returns to the lobby; any active player can start it.
+        {canStartNextRound
+          ? 'New Round starts card submission right away. Players can join until cards are shuffled.'
+          : 'Invite at least one more player before starting the next round.'}
       </p>
     </section>
   )

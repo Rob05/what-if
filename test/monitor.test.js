@@ -126,7 +126,7 @@ describe('read-only room monitor', () => {
     expect(player.playerId).toBeTruthy()
   })
 
-  it('shows only the current answer before Finish and the final pair after completion', async () => {
+  it('waits for the starter to reveal the final Answer before showing the final pair', async () => {
     const { env, getRoom } = createEnvironment()
     const created = await worker.fetch(jsonRequest('https://game.test/api/rooms', 'POST', {
       roomName: 'Shared Screen',
@@ -210,21 +210,22 @@ describe('read-only room monitor', () => {
     await act(guest, 'reveal', { type: 'question' })
     const nextQuestionState = await monitorState()
     expect(nextQuestionState.currentQuestion.playerNickname).toBe('Guest Player')
-    expect(nextQuestionState.currentAnswer).toMatchObject({
-      playerNickname: 'Host Player',
-      text: expect.any(String),
+    expect(nextQuestionState).toMatchObject({
+      waitingForAnswer: 'Host Player',
+      currentAnswer: null,
     })
-    const starterFinalAnswer = nextQuestionState.currentAnswer
+    const starterFinalAnswer = room.room.currentAnswer.text
+    expect(JSON.stringify(nextQuestionState)).not.toContain(starterFinalAnswer)
     expect(JSON.stringify(nextQuestionState)).not.toContain(visibleAnswer)
 
-    await act(host, 'reveal', { type: 'finish' })
+    await act(host, 'reveal', { type: 'answer' })
     const completedState = await monitorState()
     expect(completedState.phase).toBe('completed')
     expect(completedState.currentQuestion).toBeNull()
     expect(completedState.currentAnswer).toBeNull()
     expect(completedState.finalPair.question.playerNickname).toBe('Guest Player')
     expect(completedState.finalPair.answer.playerNickname).toBe('Host Player')
-    expect(completedState.finalPair.answer.text).toBe(starterFinalAnswer.text)
+    expect(completedState.finalPair.answer.text).toBe(starterFinalAnswer)
     expect(completedState.finalPair.answer.text).not.toBe(visibleAnswer)
     expect(JSON.stringify(completedState)).not.toContain(visibleAnswer)
   })

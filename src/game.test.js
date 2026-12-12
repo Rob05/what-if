@@ -54,7 +54,7 @@ function completeTwoPlayerRound(room, players) {
   reveal(room, players[0].id, 'go')
   reveal(room, players[1].id, 'answer')
   reveal(room, players[1].id, 'question')
-  reveal(room, players[0].id, 'finish')
+  reveal(room, players[0].id, 'answer')
 }
 
 describe('room setup', () => {
@@ -182,7 +182,7 @@ describe('card distribution and reveal sequence', () => {
     expect(room.players.map(({ id, nickname }) => ({ id, nickname }))).toEqual(playerIdentities)
   })
 
-  it('allows one player at a time to answer, reveal their question, and finish with the starter answer', () => {
+  it('allows one player at a time to answer, reveal their question, and reveal the starter answer', () => {
     const { room, players } = createPlayers(3)
     startRound(room)
     submitForEveryone(room, players)
@@ -202,11 +202,13 @@ describe('card distribution and reveal sequence', () => {
     expect(() => reveal(room, players[2].id, 'answer'))
       .toThrow('You have already taken your Answer turn.')
     reveal(room, players[1].id, 'question')
-    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'finish' })
+    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'answer' })
     expect(room.currentAnswer.playerId).toBe(players[0].id)
-    expect(() => reveal(room, players[1].id, 'finish'))
-      .toThrow('It is not your turn to select Finish.')
-    reveal(room, players[0].id, 'finish')
+    expect(() => reveal(room, players[0].id, 'finish'))
+      .toThrow('Choose a valid round action.')
+    expect(() => reveal(room, players[1].id, 'answer'))
+      .toThrow('It is not your turn to reveal the final Answer.')
+    reveal(room, players[0].id, 'answer')
 
     expect(room.reveals.map(({ playerId, type }) => [playerId, type])).toEqual([
       ['player-1', 'question'],
@@ -236,7 +238,7 @@ describe('card distribution and reveal sequence', () => {
     ])
   })
 
-  it('keeps the final reveal visible until another round is selected, then archives the full round', () => {
+  it('archives the completed round and starts card collection when another round is selected', () => {
     const { room, players } = createPlayers(2)
     completeTwoPlayerRound(room, players)
     const finalAnswer = room.reveals.at(-1)
@@ -245,17 +247,35 @@ describe('card distribution and reveal sequence', () => {
     expect(finalAnswer.type).toBe('answer')
     expect(room.history).toEqual([])
 
+    addPlayer(room, {
+      id: 'between-rounds-player',
+      nickname: 'New Player',
+      token: 'new-player-token',
+    })
     beginNextRound(room)
 
-    expect(room.phase).toBe('lobby')
+    expect(room.phase).toBe('submitting')
+    expect(room.roundNumber).toBe(2)
     expect(room.reveals).toEqual([])
+    expect(room.cards).toEqual([])
+    expect(room.players).toHaveLength(3)
+    expect(everyoneSubmitted(room)).toBe(false)
     expect(room.history).toHaveLength(1)
     expect(room.history[0].roundNumber).toBe(1)
     expect(room.history[0].reveals.at(-1)).toEqual(finalAnswer)
+  })
 
-    startRound(room)
-    expect(room.roundNumber).toBe(2)
-    expect(room.history).toHaveLength(1)
+  it('requires two active players before starting a new round without changing completed state', () => {
+    const { room, players } = createPlayers(2)
+    completeTwoPlayerRound(room, players)
+    removePlayer(room, players[1].id)
+    const completedReveals = [...room.reveals]
+
+    expect(() => beginNextRound(room))
+      .toThrow('At least 2 active players are required to start a round.')
+    expect(room.phase).toBe('completed')
+    expect(room.reveals).toEqual(completedReveals)
+    expect(room.history).toEqual([])
   })
 
   it('ends a game into a reviewable lobby and closes a room without clearing its history', () => {
@@ -308,7 +328,7 @@ describe('card distribution and reveal sequence', () => {
     expect(room.nextReveal).toBeNull()
     reveal(room, players[2].id, 'answer')
     reveal(room, players[2].id, 'question')
-    reveal(room, players[0].id, 'finish')
+    reveal(room, players[0].id, 'answer')
 
     expect(room.phase).toBe('completed')
   })
@@ -327,7 +347,7 @@ describe('card distribution and reveal sequence', () => {
     resumeRound(room)
 
     expect(room.phase).toBe('revealing')
-    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'finish' })
+    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'answer' })
   })
 
   it('requires remaining players to reconnect before resuming', () => {
