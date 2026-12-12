@@ -910,7 +910,9 @@ export function MonitorDisplay({ state }) {
       <p className="eyebrow">{roomName} · ROOM MONITOR</p>
       <MonitorRoster
         players={state.players}
-        activePlayerId={state.phase === 'revealing' ? state.currentTurnPlayerId : null}
+        questionPlayerId={state.phase === 'revealing' ? state.currentQuestion?.playerId : null}
+        answerPlayerId={state.phase === 'revealing' ? state.currentAnswer?.playerId : null}
+        waitingForFirstReveal={state.phase === 'revealing' && !state.currentQuestion}
         showSubmissionStatus={state.phase === 'submitting'}
       />
       {state.phase === 'lobby' && (
@@ -967,19 +969,31 @@ export function MonitorDisplay({ state }) {
 
 function MonitorRoster({
   players,
-  activePlayerId,
+  questionPlayerId,
+  answerPlayerId,
+  waitingForFirstReveal,
   showSubmissionStatus = false,
 }) {
   return (
     <ul className="monitor-roster">
       {players.map((player) => {
-        const isCurrentTurn = player.id === activePlayerId
-        const chipState = showSubmissionStatus
-          ? player.submitted ? 'is-submitted' : 'is-submission-pending'
-          : isCurrentTurn ? 'is-active' : 'is-inactive'
-        const accessibleState = showSubmissionStatus
-          ? player.submitted ? 'submitted' : 'waiting to submit'
-          : isCurrentTurn ? 'taking a turn' : 'not taking a turn'
+        let chipState = 'is-inactive'
+        let accessibleState = 'not taking a turn'
+        if (showSubmissionStatus) {
+          chipState = player.submitted ? 'is-submitted' : 'is-submission-pending'
+          accessibleState = player.submitted ? 'submitted' : 'waiting to submit'
+        } else if (!player.inRound) {
+          accessibleState = 'sitting out this round'
+        } else if (player.id === questionPlayerId) {
+          chipState = 'is-question'
+          accessibleState = 'asking a question'
+        } else if (player.id === answerPlayerId) {
+          chipState = 'is-active'
+          accessibleState = 'answering'
+        } else if (waitingForFirstReveal) {
+          chipState = 'is-unrevealed'
+          accessibleState = 'card not yet revealed'
+        }
 
         return (
           <li

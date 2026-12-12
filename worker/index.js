@@ -711,6 +711,7 @@ export class Room {
     const finalQuestion = room.phase === 'completed' ? room.reveals.at(-2) : null
     const finalAnswer = room.phase === 'completed' ? room.reveals.at(-1) : null
     const visibleField = (field) => field ? {
+      playerId: field.playerId,
       playerNickname: room.players.find((player) => player.id === field.playerId)?.nickname
         ?? 'Player unavailable',
       text: field.text,

@@ -190,6 +190,7 @@ describe('read-only room monitor', () => {
     const questionState = await monitorState()
     expect(questionState.currentTurnPlayerId).toBeNull()
     expect(questionState.currentQuestion).toMatchObject({
+      playerId: host.playerId,
       playerNickname: 'Host Player',
       text: expect.any(String),
     })
@@ -200,6 +201,7 @@ describe('read-only room monitor', () => {
     expect(answerState.currentTurnPlayerId).toBe(guest.playerId)
     const visibleAnswer = room.room.currentAnswer.text
     expect(answerState.currentAnswer).toMatchObject({
+      playerId: guest.playerId,
       playerNickname: 'Guest Player',
       text: visibleAnswer,
     })

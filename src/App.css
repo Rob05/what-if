@@ -1396,6 +1396,18 @@ p {
   color: #fff;
 }
 
+.monitor-player-chip.is-question {
+  border-color: #be185d;
+  background: #be185d;
+  color: #fff;
+}
+
+.monitor-player-chip.is-unrevealed {
+  border-color: #42474f;
+  background: #42474f;
+  color: #fff;
+}
+
 .monitor-player-chip.is-inactive {
   border-color: #d1d5db;
   background: #e5e7eb;

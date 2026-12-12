@@ -4,6 +4,7 @@ Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-top
 
 ## 2026-12-12
 
+- [Monitor chip action colors](2026-12-12-monitor-chip-action-colors.md) — Distinguish unrevealed cards, Question and Answer actions, and fully revealed cards with monitor chip colors.
 - [Monitor chip state colors](2026-12-12-monitor-chip-state-colors.md) — Use color to show card-submission and turn status on monitor chips, without visible Active/Inactive labels.
 - [Shuffle after incomplete submissions](2026-12-12-shuffle-timeout.md) — Make Shuffle available after two minutes when submissions are incomplete, while admitting late submissions until Shuffle is pressed.
 - [Monitor player chips](2026-12-12-monitor-player-chips.md) — Show the monitor roster as chips and mark only the player currently taking a turn as active.

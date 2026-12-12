@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { MonitorDisplay } from '../src/App.jsx'
 
 const players = [
-  { id: 'player-1', nickname: 'Ada' },
-  { id: 'player-2', nickname: 'Lin' },
+  { id: 'player-1', nickname: 'Ada', inRound: true },
+  { id: 'player-2', nickname: 'Lin', inRound: true },
 ]
 
 function renderMonitor(state) {
@@ -19,32 +19,61 @@ function renderMonitor(state) {
 }
 
 describe('monitor player chips', () => {
-  it('shows the roster above the phase content and marks the current turn active', () => {
+  it('uses dark grey chips until the first Question is revealed', () => {
     const markup = renderMonitor({
       phase: 'revealing',
-      currentTurnPlayerId: 'player-2',
-      currentQuestion: { playerNickname: 'Ada', text: 'What if it rained?' },
-      currentAnswer: null,
-    })
-
-    expect(markup.indexOf('monitor-roster')).toBeLessThan(markup.indexOf('monitor-reveal'))
-    expect(markup).toMatch(/class="monitor-player-chip is-inactive"[^>]*aria-label="Ada, not taking a turn"/)
-    expect(markup).toMatch(/class="monitor-player-chip is-active"[^>]*aria-label="Lin, taking a turn"/)
-    expect(markup).not.toContain('Inactive')
-    expect(markup).not.toContain('Active')
-  })
-
-  it('marks every player inactive when there is no current turn', () => {
-    const markup = renderMonitor({
-      phase: 'revealing',
-      currentTurnPlayerId: null,
       currentQuestion: null,
       currentAnswer: null,
     })
 
+    expect(markup).toMatch(/class="monitor-player-chip is-unrevealed"[^>]*aria-label="Ada, card not yet revealed"/)
+    expect(markup).toMatch(/class="monitor-player-chip is-unrevealed"[^>]*aria-label="Lin, card not yet revealed"/)
+    expect(markup).toContain('Waiting for the first player')
+  })
+
+  it('marks the player asking the current Question pink', () => {
+    const markup = renderMonitor({
+      phase: 'revealing',
+      currentQuestion: { playerId: 'player-1', playerNickname: 'Ada', text: 'What if it rained?' },
+      currentAnswer: null,
+    })
+
+    expect(markup.indexOf('monitor-roster')).toBeLessThan(markup.indexOf('monitor-reveal'))
+    expect(markup).toMatch(/class="monitor-player-chip is-question"[^>]*aria-label="Ada, asking a question"/)
+    expect(markup).toMatch(/class="monitor-player-chip is-inactive"[^>]*aria-label="Lin, not taking a turn"/)
+    expect(markup).not.toContain('Inactive')
+    expect(markup).not.toContain('Active')
+  })
+
+  it('shows the Question player pink and the Answer player green together', () => {
+    const markup = renderMonitor({
+      phase: 'revealing',
+      currentQuestion: { playerId: 'player-1', playerNickname: 'Ada', text: 'What if it rained?' },
+      currentAnswer: { playerId: 'player-2', playerNickname: 'Lin', text: 'Then it would be sunny.' },
+    })
+
+    expect(markup).toMatch(/class="monitor-player-chip is-question"[^>]*aria-label="Ada, asking a question"/)
+    expect(markup).toMatch(/class="monitor-player-chip is-active"[^>]*aria-label="Lin, answering"/)
+  })
+
+  it('marks the previous Question player light grey when a new Question replaces it', () => {
+    const markup = renderMonitor({
+      phase: 'revealing',
+      currentQuestion: { playerId: 'player-2', playerNickname: 'Lin', text: 'What if it snowed?' },
+      currentAnswer: null,
+    })
+
+    expect(markup).toMatch(/class="monitor-player-chip is-inactive"[^>]*aria-label="Ada, not taking a turn"/)
+    expect(markup).toMatch(/class="monitor-player-chip is-question"[^>]*aria-label="Lin, asking a question"/)
+  })
+
+  it('marks every player inactive in the lobby', () => {
+    const markup = renderMonitor({
+      phase: 'lobby',
+    })
+
     expect(markup).toMatch(/class="monitor-player-chip is-inactive"[^>]*aria-label="Ada, not taking a turn"/)
     expect(markup).toMatch(/class="monitor-player-chip is-inactive"[^>]*aria-label="Lin, not taking a turn"/)
-    expect(markup).toContain('Waiting for the first player')
   })
 
   it('uses separate chip states while players submit cards', () => {
