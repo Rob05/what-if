@@ -107,7 +107,16 @@ The online version uses the same imaginative, mismatched Question/Answer reveal 
 - Questions and answers are stored together on a card, but the read-aloud pairing is across successive players: a public Question is followed by another player's privately read Answer, then that reader's public Question.
 - Keep each card's author name attached to it as the card is shuffled and assigned. Show authorship to the current reader with a private Answer; reveal it to everyone when the card's Question is made public. Show all answer authors with their Answers after Finish.
 - Card assignment changes only which card a player reads; it never changes the player's identity, nickname, or browser session.
-- Keep the completed reveal sequence, including all answers, visible until an active player chooses the next action. Any active player may choose New Round or end the game.
+- After a round completes, show every active player the **Review round**, **New Round**, and **End game** choices. Show the final Answer on this screen only to the starter who read it. Selecting **Review round** shows the completed question-and-answer sequence only in that player's view; keep **New Round** and **End game** available at the bottom of the review. Choosing either action still advances the room for everyone.
+
+### Read-only room monitor
+
+- Provide a dedicated monitor link from the room menu. The monitor is read-only and does not join as a player, consume a player slot, or expose gameplay actions.
+- Public rooms may be viewed through their monitor link; private rooms require the existing room access code. Keep the access code out of the URL and public room state.
+- Use a separate, scoped monitor view. It may reveal the current Answer to the monitor during its reader's turn, including the starter's final Answer once available, while Answers remain private in other players' room views until Finish.
+- Show joined names in the lobby; during card submission, show the writing prompt and who is still submitting. Then show waiting for shuffle and, after shuffling, waiting for the first player.
+- During reveals, label each Question and Answer with the player taking that turn, not the card author. Show the latest Question alone; add the next player's Answer immediately when they select Answer. When they select Question, replace the pair with the new Question alone. Show the starter's final Answer when it becomes available before Finish.
+- After Finish, show only the final Question/Answer pair on the monitor. Show the lobby again when a new round begins.
 
 ### Ending and reviewing online games
 

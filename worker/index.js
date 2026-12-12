@@ -21,6 +21,7 @@ import {
 } from '../src/game.js'
 
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' }
+const MAX_MONITOR_SESSIONS = 100
 
 export default {
   async fetch(request, env) {
@@ -86,6 +87,33 @@ export default {
         return json({ roomId, player: initializedRoom.player }, 201)
       }
 
+      const monitorMatch = url.pathname.match(
+        /^\/api\/rooms\/([0-9a-f-]{36})\/monitor(?:\/(connect|state))?$/i,
+      )
+      if (monitorMatch) {
+        const [, roomId, monitorAction] = monitorMatch
+        if (monitorAction === 'connect' && request.method !== 'GET') {
+          return json({ error: 'Monitor connections must use GET.' }, 405)
+        }
+        if (monitorAction === 'state' && request.method !== 'GET') {
+          return json({ error: 'Monitor state supports GET.' }, 405)
+        }
+        if (!monitorAction && request.method !== 'POST') {
+          return json({ error: 'Monitor access must use POST.' }, 405)
+        }
+        const room = env.ROOMS.get(env.ROOMS.idFromName(roomId))
+        const target = new URL(
+          monitorAction === 'connect'
+            ? '/monitor/connect'
+            : monitorAction === 'state'
+              ? '/monitor/state'
+              : '/monitor',
+          'https://room.internal',
+        )
+        target.search = url.search
+        return room.fetch(new Request(target, request))
+      }
+
       const match = url.pathname.match(/^\/api\/rooms\/([0-9a-f-]{36})(\/connect)?$/i)
       if (match) {
         const [, roomId, connectPath] = match
@@ -142,6 +170,15 @@ export class Room {
     }
     if (url.pathname === '/connect' && request.method === 'GET') {
       return this.connect(request)
+    }
+    if (url.pathname === '/monitor' && request.method === 'POST') {
+      return this.monitorAccess(request)
+    }
+    if (url.pathname === '/monitor/connect' && request.method === 'GET') {
+      return this.connectMonitor(request)
+    }
+    if (url.pathname === '/monitor/state' && request.method === 'GET') {
+      return this.getMonitorState(request)
     }
     if (url.pathname === '/state' && request.method === 'GET') {
       return this.getState(request)
@@ -202,6 +239,7 @@ export class Room {
     const nickname = normalizeRequestName(suppliedNickname, normalizeNickname)
     this.room = createRoom(roomId, Date.now(), roomName)
     this.room.accessCode = accessCode
+    this.room.monitorTokens = {}
     const player = {
       id: crypto.randomUUID(),
       token: crypto.randomUUID(),
@@ -271,6 +309,67 @@ export class Room {
       }
     }
     return json({ state: this.view(this.room, player?.id) })
+  }
+
+  async monitorAccess(request) {
+    if (!this.room || ['expired', 'closed'].includes(this.room.phase)) {
+      return json({ error: this.room?.phase === 'closed' ? 'This room has been closed.' : 'This room has expired.' }, 410)
+    }
+    const body = await readJson(request)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return json({ error: 'Request body must be a JSON object.' }, 400)
+    }
+    if (this.room.accessCode && normalizeAccessCode(body.accessCode) !== this.room.accessCode) {
+      return json({ error: 'The private room code is incorrect.' }, 403)
+    }
+
+    const monitorToken = crypto.randomUUID()
+    await this.mutate((room) => {
+      room.monitorTokens ??= {}
+      room.monitorTokens[monitorToken] = true
+      const tokens = Object.keys(room.monitorTokens)
+      for (const expiredToken of tokens.slice(0, Math.max(0, tokens.length - MAX_MONITOR_SESSIONS))) {
+        delete room.monitorTokens[expiredToken]
+      }
+    })
+    return json({
+      monitorToken,
+      state: this.monitorView(this.room),
+    })
+  }
+
+  async getMonitorState(request) {
+    if (!this.room || ['expired', 'closed'].includes(this.room.phase)) {
+      return json({ error: this.room?.phase === 'closed' ? 'This room has been closed.' : 'This room has expired.' }, 410)
+    }
+    const token = new URL(request.url).searchParams.get('token')
+    if (!this.hasMonitorToken(this.room, token)) {
+      return json({ error: 'Monitor access is not valid. Reopen the monitor link.' }, 401)
+    }
+    return json({ state: this.monitorView(this.room) })
+  }
+
+  async connectMonitor(request) {
+    if (!this.room || ['expired', 'closed'].includes(this.room.phase)) {
+      return json({ error: this.room?.phase === 'closed' ? 'This room has been closed.' : 'This room has expired.' }, 410)
+    }
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return json({ error: 'A WebSocket connection is required.' }, 426)
+    }
+    const token = new URL(request.url).searchParams.get('token')
+    if (!this.hasMonitorToken(this.room, token)) {
+      return json({ error: 'Monitor access is not valid. Reopen the monitor link.' }, 401)
+    }
+
+    const pair = new WebSocketPair()
+    const [client, server] = Object.values(pair)
+    this.ctx.acceptWebSocket(server, ['monitor'])
+    server.serializeAttachment({ monitorToken: token })
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  hasMonitorToken(room, token) {
+    return Boolean(token && room.monitorTokens?.[token])
   }
 
   async handleAction(request) {
@@ -505,6 +604,22 @@ export class Room {
     const sockets = this.ctx.getWebSockets()
     for (const socket of sockets) {
       const attachment = socket.deserializeAttachment()
+      if (attachment?.monitorToken) {
+        if (!this.hasMonitorToken(this.room, attachment.monitorToken)) {
+          socket.close(1008, 'Monitor access is no longer valid.')
+          continue
+        }
+        try {
+          socket.send(JSON.stringify({
+            type: 'state',
+            state: this.monitorView(this.room),
+          }))
+        } catch (error) {
+          console.warn('Unable to broadcast room state to a monitor.', error)
+          socket.close(1011, 'Unable to receive room updates.')
+        }
+        continue
+      }
       const playerId = attachment?.playerId
       if (!playerId) {
         continue
@@ -580,6 +695,42 @@ export class Room {
       pausedAt: room.pausedAt,
       myPlayerId: player?.id ?? null,
       hasSubmitted: player ? room.phase === 'submitting' && submittedIds.has(player.id) : false,
+    }
+  }
+
+  monitorView(room) {
+    const currentQuestion = ['revealing', 'paused'].includes(room.phase)
+      ? room.reveals.at(-1)
+      : null
+    const finalQuestion = room.phase === 'completed' ? room.reveals.at(-2) : null
+    const finalAnswer = room.phase === 'completed' ? room.reveals.at(-1) : null
+    const visibleField = (field) => field ? {
+      playerNickname: room.players.find((player) => player.id === field.playerId)?.nickname
+        ?? 'Player unavailable',
+      text: field.text,
+    } : null
+
+    return {
+      id: room.id,
+      roomName: roomNameFor(room),
+      phase: room.phase,
+      roundNumber: room.roundNumber,
+      players: activePlayers(room).map((player) => ({
+        id: player.id,
+        nickname: player.nickname,
+        connected: player.connected,
+        submitted: room.phase === 'submitting'
+          && room.cards.some((card) => card.authorId === player.id),
+      })),
+      allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
+      currentQuestion: currentQuestion?.type === 'question' ? visibleField(currentQuestion) : null,
+      currentAnswer: room.currentAnswer ? visibleField(room.currentAnswer) : null,
+      finalPair: finalQuestion?.type === 'question' && finalAnswer?.type === 'answer'
+        ? {
+          question: visibleField(finalQuestion),
+          answer: visibleField(finalAnswer),
+        }
+        : null,
     }
   }
 

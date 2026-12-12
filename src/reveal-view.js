@@ -9,3 +9,12 @@ export function getRevealCardField(room) {
     authorNickname: room.myAnswer.authorNickname,
   }
 }
+
+export function getCompletedFinalAnswer(room) {
+  if (room.phase !== 'completed' || room.myPlayerId !== room.starterId) {
+    return null
+  }
+
+  const finalReveal = room.reveals.at(-1)
+  return finalReveal?.type === 'answer' ? finalReveal : null
+}

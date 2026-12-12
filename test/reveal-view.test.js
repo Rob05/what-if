@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getRevealCardField } from '../src/reveal-view.js'
+import { getCompletedFinalAnswer, getRevealCardField } from '../src/reveal-view.js'
 
 const room = {
   phase: 'revealing',
@@ -20,6 +20,39 @@ describe('reveal card view', () => {
       type: 'answer',
       text: 'Then the moon would ask for a bite.',
       authorNickname: 'Card author',
+    })
+  })
+
+  describe('completed round view', () => {
+    const finalAnswer = {
+      type: 'answer',
+      text: 'Then the moon would ask for a bite.',
+      authorNickname: 'Card author',
+    }
+
+    it('shows the final answer to the starter after the round completes', () => {
+      expect(getCompletedFinalAnswer({
+        phase: 'completed',
+        myPlayerId: 'starter',
+        starterId: 'starter',
+        reveals: [{ type: 'question' }, finalAnswer],
+      })).toEqual(finalAnswer)
+    })
+
+    it('does not show the final answer to other players or before completion', () => {
+      const room = {
+        phase: 'completed',
+        myPlayerId: 'other-player',
+        starterId: 'starter',
+        reveals: [{ type: 'question' }, finalAnswer],
+      }
+
+      expect(getCompletedFinalAnswer(room)).toBeNull()
+      expect(getCompletedFinalAnswer({
+        ...room,
+        phase: 'revealing',
+        myPlayerId: 'starter',
+      })).toBeNull()
     })
   })
 

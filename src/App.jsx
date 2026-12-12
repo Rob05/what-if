@@ -7,16 +7,16 @@ import {
   pairRevealsBySequence,
   RECONNECT_GRACE_MS,
 } from './game.js'
-import { getRevealCardField } from './reveal-view.js'
+import { getCompletedFinalAnswer, getRevealCardField } from './reveal-view.js'
 import './App.css'
 
 const SESSION_PREFIX = 'what-if-room:'
 
 function App() {
-  const [roomId, setRoomId] = useState(getRoomIdFromPath)
+  const [route, setRoute] = useState(getRouteFromPath)
 
   useEffect(() => {
-    const handlePopState = () => setRoomId(getRoomIdFromPath())
+    const handlePopState = () => setRoute(getRouteFromPath())
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
@@ -30,11 +30,13 @@ function App() {
     }
     const path = nextRoomId ? `/room/${nextRoomId}` : '/'
     window.history.pushState({}, '', path)
-    setRoomId(nextRoomId)
+    setRoute({ roomId: nextRoomId, isMonitor: false })
   }, [])
 
-  return roomId
-    ? <RoomPage roomId={roomId} onLeave={() => navigate(null)} />
+  return route.roomId
+    ? route.isMonitor
+      ? <MonitorPage roomId={route.roomId} onLeave={() => navigate(null)} />
+      : <RoomPage roomId={route.roomId} onLeave={() => navigate(null)} />
     : <HomePage onRoomCreated={navigate} />
 }
 
@@ -291,6 +293,7 @@ function RoomPage({ roomId, onLeave }) {
   const socketRef = useRef(null)
 
   const joinUrl = useMemo(() => `${window.location.origin}/room/${roomId}`, [roomId])
+  const monitorUrl = useMemo(() => `${joinUrl}/monitor`, [joinUrl])
   const myPlayer = room?.players.find((player) => player.id === credentials?.playerId)
 
   const refreshRoom = useCallback(async () => {
@@ -457,6 +460,15 @@ function RoomPage({ roomId, onLeave }) {
     }
   }
 
+  async function copyMonitorLink() {
+    try {
+      await navigator.clipboard.writeText(monitorUrl)
+      setError('')
+    } catch (copyError) {
+      setError(`Could not copy the monitor link: ${copyError.message}`)
+    }
+  }
+
   if (loading) {
     return <main className="loading-screen">Opening your room…</main>
   }
@@ -563,7 +575,9 @@ function RoomPage({ roomId, onLeave }) {
             me={myPlayer}
             now={now}
             joinUrl={joinUrl}
+            monitorUrl={monitorUrl}
             onCopy={copyInvite}
+            onCopyMonitor={copyMonitorLink}
             onRemove={(targetPlayerId) => act('remove-player', { targetPlayerId })}
             onLeave={() => act('leave')}
           />
@@ -636,6 +650,307 @@ function RoomPage({ roomId, onLeave }) {
 
       </div>
     </main>
+  )
+}
+
+function MonitorPage({ roomId, onLeave }) {
+  const [monitorToken, setMonitorToken] = useState(null)
+  const [monitorState, setMonitorState] = useState(null)
+  const [accessCode, setAccessCode] = useState('')
+  const [requiresCode, setRequiresCode] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [accessBusy, setAccessBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [socketStatus, setSocketStatus] = useState('connecting')
+  const storageKey = `what-if-monitor:${roomId}`
+
+  const requestAccess = useCallback(async (suppliedCode = '') => {
+    setAccessBusy(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/rooms/${roomId}/monitor`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ accessCode: suppliedCode }),
+      })
+      if (response.status === 403) {
+        setRequiresCode(true)
+        setError(suppliedCode ? 'The private room code is incorrect.' : '')
+        return
+      }
+      const payload = await readResponse(response)
+      window.sessionStorage.setItem(storageKey, payload.monitorToken)
+      setMonitorToken(payload.monitorToken)
+      setMonitorState(payload.state)
+      setRequiresCode(false)
+      setAccessCode('')
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setLoading(false)
+      setAccessBusy(false)
+    }
+  }, [roomId, storageKey])
+
+  useEffect(() => {
+    let active = true
+
+    async function restoreMonitor() {
+      const savedToken = window.sessionStorage.getItem(storageKey)
+      if (savedToken) {
+        const params = new URLSearchParams({ token: savedToken })
+        const response = await fetch(`/api/rooms/${roomId}/monitor/state?${params}`)
+        if (response.status === 401) {
+          window.sessionStorage.removeItem(storageKey)
+        } else {
+          const payload = await readResponse(response)
+          if (active) {
+            setMonitorToken(savedToken)
+            setMonitorState(payload.state)
+            setLoading(false)
+          }
+          return
+        }
+      }
+      if (active) {
+        await requestAccess()
+      }
+    }
+
+    restoreMonitor().catch((requestError) => {
+      if (active) {
+        setError(requestError.message)
+        setLoading(false)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [requestAccess, roomId, storageKey])
+
+  useEffect(() => {
+    if (!monitorToken) {
+      return undefined
+    }
+
+    let stopped = false
+    let retryTimer
+    let retryDelay = 1000
+    let socket
+
+    function connect() {
+      if (stopped) {
+        return
+      }
+      setSocketStatus('connecting')
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const params = new URLSearchParams({ token: monitorToken })
+      socket = new WebSocket(
+        `${protocol}//${window.location.host}/api/rooms/${roomId}/monitor/connect?${params}`,
+      )
+      socket.onopen = () => {
+        retryDelay = 1000
+        setSocketStatus('connected')
+      }
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data)
+          if (message.type === 'state') {
+            setMonitorState(message.state)
+            setError('')
+          }
+        } catch (parseError) {
+          setError(`Could not read the monitor update: ${parseError.message}`)
+        }
+      }
+      socket.onerror = () => setSocketStatus('disconnected')
+      socket.onclose = () => {
+        setSocketStatus('disconnected')
+        if (!stopped) {
+          retryTimer = window.setTimeout(connect, retryDelay)
+          retryDelay = Math.min(retryDelay * 2, 5000)
+        }
+      }
+    }
+
+    retryTimer = window.setTimeout(connect, 0)
+    return () => {
+      stopped = true
+      window.clearTimeout(retryTimer)
+      socket?.close()
+    }
+  }, [monitorToken, roomId])
+
+  useEffect(() => {
+    if (!monitorToken || socketStatus === 'connected') {
+      return undefined
+    }
+    let requestInProgress = false
+    const timer = window.setInterval(async () => {
+      if (requestInProgress) {
+        return
+      }
+      requestInProgress = true
+      try {
+        const params = new URLSearchParams({ token: monitorToken })
+        const response = await fetch(`/api/rooms/${roomId}/monitor/state?${params}`)
+        const payload = await readResponse(response)
+        setMonitorState(payload.state)
+        setError('')
+      } catch (requestError) {
+        setError(requestError.message)
+      } finally {
+        requestInProgress = false
+      }
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [monitorToken, roomId, socketStatus])
+
+  return (
+    <main className="monitor-shell">
+      <header className="monitor-topbar">
+        <div className="brand-lockup">
+          <div className="brand-mark" aria-hidden="true">?</div>
+          <span>what if?</span>
+        </div>
+        <span className={`connection-indicator ${socketStatus}`}>
+          <span aria-hidden="true" />
+          {socketStatus === 'connected' ? 'Live display' : 'Reconnecting'}
+        </span>
+      </header>
+
+      {loading && <p className="monitor-message">Opening room monitor…</p>}
+      {!loading && requiresCode && (
+        <section className="monitor-access">
+          <p className="eyebrow">Private room monitor</p>
+          <h1>Enter the room access code.</h1>
+          <form
+            className="nickname-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              requestAccess(accessCode.trim())
+            }}
+          >
+            <label htmlFor="monitor-access-code">Room access code</label>
+            <input
+              id="monitor-access-code"
+              type="password"
+              autoComplete="current-password"
+              value={accessCode}
+              onChange={(event) => setAccessCode(event.target.value)}
+              required
+            />
+            <button className="button button-primary" type="submit" disabled={accessBusy}>
+              {accessBusy ? 'Opening monitor…' : 'Open monitor'}
+            </button>
+          </form>
+          {error && <p className="error-banner" role="alert">{error}</p>}
+        </section>
+      )}
+      {!loading && !requiresCode && error && !monitorState && (
+        <section className="monitor-access">
+          <p className="eyebrow">Monitor unavailable</p>
+          <h1>We can’t open this room monitor.</h1>
+          <p className="error-banner" role="alert">{error}</p>
+          <button className="button button-outline" type="button" onClick={onLeave}>
+            Back to home
+          </button>
+        </section>
+      )}
+      {!loading && monitorState && (
+        <>
+          {error && <p className="error-banner" role="alert">{error}</p>}
+          <MonitorDisplay state={monitorState} />
+        </>
+      )}
+    </main>
+  )
+}
+
+function MonitorDisplay({ state }) {
+  const roomName = state.roomName ?? `Room ${shortRoomId(state.id)}`
+
+  return (
+    <section className="monitor-display" aria-live="polite">
+      <p className="eyebrow">{roomName} · ROOM MONITOR</p>
+      {state.phase === 'lobby' && (
+        <>
+          <h1>Waiting for players to join</h1>
+          <MonitorRoster players={state.players} />
+        </>
+      )}
+      {state.phase === 'submitting' && (
+        <>
+          <h1>
+            {state.allSubmitted
+              ? 'Everyone has submitted.'
+              : 'Please write a What If question and answer.'}
+          </h1>
+          <p className="monitor-copy">
+            {state.allSubmitted
+              ? 'Waiting for the cards to be shuffled.'
+              : 'Waiting for everyone to submit their card.'}
+          </p>
+          <MonitorRoster players={state.players} showSubmissionStatus />
+        </>
+      )}
+      {state.phase === 'revealing' && (
+        state.currentQuestion ? (
+          <MonitorReveal question={state.currentQuestion} answer={state.currentAnswer} />
+        ) : (
+          <h1>Waiting for the first player</h1>
+        )
+      )}
+      {state.phase === 'paused' && (
+        <>
+          <p className="eyebrow">ROUND PAUSED</p>
+          {state.currentQuestion && (
+            <MonitorReveal question={state.currentQuestion} answer={state.currentAnswer} />
+          )}
+          <h1>Waiting for the game to resume</h1>
+        </>
+      )}
+      {state.phase === 'completed' && state.finalPair && (
+        <MonitorReveal
+          question={state.finalPair.question}
+          answer={state.finalPair.answer}
+        />
+      )}
+    </section>
+  )
+}
+
+function MonitorRoster({ players, showSubmissionStatus = false }) {
+  return (
+    <ul className="monitor-roster">
+      {players.map((player) => (
+        <li key={player.id}>
+          <span>{player.nickname}</span>
+          {showSubmissionStatus && (
+            <span className={player.submitted ? 'monitor-submitted' : 'monitor-pending'}>
+              {player.submitted ? 'Card submitted' : 'Still writing'}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function MonitorReveal({ question, answer }) {
+  return (
+    <div className="monitor-reveal">
+      <div className="monitor-field">
+        <span className="monitor-field-label">QUESTION · {question.playerNickname}</span>
+        <p>{question.text}</p>
+      </div>
+      {answer && (
+        <div className="monitor-field monitor-answer">
+          <span className="monitor-field-label">ANSWER · {answer.playerNickname}</span>
+          <p>{answer.text}</p>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -968,15 +1283,33 @@ function PausedPanel({ canResume, onResume }) {
 }
 
 function CompletedPanel({ room, onNextRound, onEndGame }) {
+  const [reviewing, setReviewing] = useState(false)
+  const finalAnswer = getCompletedFinalAnswer(room)
+
   return (
     <section className="stage-card completed-stage">
-      <span className="stage-number">ROUND COMPLETE</span>
-      <h2>That was a good what-if.</h2>
+      <span className="stage-number">{reviewing ? 'ROUND REVIEW' : 'ROUND COMPLETE'}</span>
+      <h2>{reviewing ? 'Review the round.' : 'That was a good what-if.'}</h2>
       <p className="stage-copy">
-        The final answer will stay here until someone chooses what happens next.
+        {reviewing
+          ? 'This review is only visible to you. Choose what happens next when you are ready.'
+          : 'Choose to review the round, start another round, or end the game.'}
       </p>
-      <RevealPairs reveals={room.reveals} />
+      {finalAnswer && !reviewing && (
+        <div className="current-reveal reveal-answer" aria-live="polite" aria-atomic="true">
+          <span className="reveal-label">
+            FINAL ANSWER · CARD BY {finalAnswer.authorNickname ?? 'AUTHOR UNAVAILABLE'}
+          </span>
+          <p>{finalAnswer.text}</p>
+        </div>
+      )}
+      {reviewing && <RevealPairs reveals={room.reveals} />}
       <div className="stage-action-row round-end-actions">
+        {!reviewing && (
+          <button className="button button-outline" type="button" onClick={() => setReviewing(true)}>
+            Review round
+          </button>
+        )}
         <button className="button button-primary" type="button" onClick={onNextRound}>
           New Round
         </button>
@@ -1038,7 +1371,7 @@ function RevealPairs({ reveals }) {
   )
 }
 
-function RoomMenu({ room, me, now, joinUrl, onCopy, onRemove, onLeave }) {
+function RoomMenu({ room, me, now, joinUrl, monitorUrl, onCopy, onCopyMonitor, onRemove, onLeave }) {
   const exitLabel = room.phase === 'completed' ? 'Return to lobby' : 'Leave game'
 
   return (
@@ -1048,12 +1381,39 @@ function RoomMenu({ room, me, now, joinUrl, onCopy, onRemove, onLeave }) {
       </summary>
       <div className="room-menu-panel">
         <InviteCard joinUrl={joinUrl} onCopy={onCopy} />
+        <MonitorCard monitorUrl={monitorUrl} onCopy={onCopyMonitor} />
         <PlayersCard players={room.players} me={me} now={now} onRemove={onRemove} />
         <button className="button button-danger button-full" type="button" onClick={onLeave}>
           {exitLabel}
         </button>
       </div>
     </details>
+  )
+}
+
+function MonitorCard({ monitorUrl, onCopy }) {
+  return (
+    <section className="sidebar-card">
+      <div className="sidebar-card-heading">
+        <div>
+          <p className="eyebrow">For the shared screen</p>
+          <h2>Room monitor</h2>
+        </div>
+        <span className="sidebar-icon" aria-hidden="true">▣</span>
+      </div>
+      <p className="qr-help">A live display only. It won’t join as a player.</p>
+      <a
+        className="button button-outline button-full"
+        href={monitorUrl}
+        rel="noreferrer"
+        target="_blank"
+      >
+        Open room monitor
+      </a>
+      <button className="button button-outline button-full" type="button" onClick={onCopy}>
+        Copy monitor link
+      </button>
+    </section>
   )
 }
 
@@ -1122,9 +1482,12 @@ function PlayersCard({ players, me, now, onRemove }) {
   )
 }
 
-function getRoomIdFromPath() {
-  const match = window.location.pathname.match(/^\/room\/([0-9a-f-]{36})\/?$/i)
-  return match?.[1] ?? null
+function getRouteFromPath() {
+  const match = window.location.pathname.match(/^\/room\/([0-9a-f-]{36})(?:\/(monitor))?\/?$/i)
+  return {
+    roomId: match?.[1] ?? null,
+    isMonitor: match?.[2]?.toLowerCase() === 'monitor',
+  }
 }
 
 function readCredentials(roomId) {

@@ -2,6 +2,11 @@
 
 Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-topic-slug.md`, using the interview's local date. Add each new entry to the top of this index with its date, topic, outcome, and a link. Do not combine multiple interviews into one long file. If an older interview's date is unknown, keep it clearly marked as undated rather than estimating.
 
+## 2026-12-11
+
+- [Live room monitor](2026-12-11-live-room-monitor.md) — Add a read-only room display for lobby/progress and the live Question/Answer sequence, with the current Answer visible on the monitor during its turn.
+- [Last-player round review](2026-12-11-last-player-round-review.md) — Show the final Answer to the starter, let each player review the completed round privately, and keep New Round/End game choices available.
+
 ## 2026-12-09
 
 - [Turn-based online gameplay](2026-12-09-turn-based-gameplay.md) — Let players claim the starter and answer turns, keep answers private until Finish, then show all answers and offer a new round.

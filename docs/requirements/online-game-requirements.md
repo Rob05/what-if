@@ -35,10 +35,19 @@ This document records the product decisions gathered before implementation. The 
 - Keep each view focused on the active Question/Answer task. Put room sharing (including its QR code) and the player list in a hamburger menu.
 - After a round completes, show each Question with the next Answer in reveal order, including the final Question with the closing Answer. Preserve the completed round for review in room history.
 
+## Read-only room monitor
+
+- Provide a dedicated monitor link from the room menu/sharing UI. The monitor is a separate, read-only view and never joins as a player, consumes a player slot, or exposes gameplay actions.
+- Public rooms may be viewed through their monitor link. Private rooms require the existing room access code; do not put that code in the URL or public room state.
+- Keep monitor access scoped to monitor-only state. It may show the current Answer during its reader's turn, including the starter's final Answer once it becomes available, but must not expose that Answer in another player's room state before Finish.
+- In the lobby, show joined player names. During card submission, show the writing prompt and identify who has not submitted. Once all cards are submitted, show that the room is waiting for shuffle; after shuffling, show that it is waiting for the first player.
+- During reveals, show the current turn player's name with the latest public Question. When a player selects Answer, show that player's name and Answer beneath the Question immediately. When that player selects Question, replace the previous pair with only the new Question, then append the following Answer when it is available. Also show the starter's final Answer when it becomes available before Finish. Names identify the player taking the turn, not the original card author.
+- After Finish, show only the final Question/Answer pair on the monitor. Return to the lobby display when a new round begins.
+
 ## Rounds, departures, and reconnection
 
 - The same room can play multiple rounds using fresh cards.
-- Keep the final revealed answer and completed round visible until a player chooses what happens next.
+- After a round completes, show every active player the **Review round**, **New Round**, and **End game** choices. Show the final Answer on this screen only to the starter who read it. Selecting **Review round** shows the completed question-and-answer sequence only in that player's view; keep **New Round** and **End game** available at the bottom of the review. Choosing either action still advances the room for everyone.
 - During an active round, the menu's Leave game action removes only that player according to the existing departure rules. After a round completes, label the equivalent action Return to lobby; it also removes only that player and returns them to the home screen. Do not add a per-player lobby or spectator state.
 - Any active player may choose to start another round or end the game. Starting another round archives the completed round and returns everyone to the lobby; any active player can start the next round without a Ready step.
 - Ending the game requires confirmation and returns everyone to the lobby. Keep every completed round available there for review, and leave the room open so players may review or play again later.
