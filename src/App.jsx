@@ -243,7 +243,7 @@ function HomePage({ onRoomCreated }) {
         <span>Good questions. Unexpected answers.</span>
         <details className="home-help">
           <summary>How to play</summary>
-          <p>Any player can start the round. Everyone writes a “What if…” and an answer on one card, then anyone can shuffle once all cards are submitted.</p>
+          <p>Any player can start the round. Everyone writes a “What if…” and an answer on one card. Shuffle as soon as everyone submits, or after two minutes if someone is still writing.</p>
         </details>
       </footer>
     </main>
@@ -524,8 +524,8 @@ function RoomPage({ roomId, onLeave }) {
 
   const canStartRound = room.phase === 'lobby' && room.players.length >= 2
   const canResume = room.phase === 'paused'
-    && room.players.length > 0
-    && room.players.every((player) => player.connected)
+    && room.players.some((player) => player.inRound)
+    && room.players.filter((player) => player.inRound).every((player) => player.connected)
 
   return (
     <main className="room-shell">
@@ -910,7 +910,7 @@ export function MonitorDisplay({ state }) {
       <p className="eyebrow">{roomName} · ROOM MONITOR</p>
       <MonitorRoster
         players={state.players}
-        activePlayerId={state.currentTurnPlayerId}
+        activePlayerId={state.phase === 'revealing' ? state.currentTurnPlayerId : null}
         showSubmissionStatus={state.phase === 'submitting'}
       />
       {state.phase === 'lobby' && (
@@ -921,12 +921,16 @@ export function MonitorDisplay({ state }) {
           <h1>
             {state.allSubmitted
               ? 'Everyone has submitted.'
+              : state.canShuffle
+                ? 'Shuffle is available.'
               : 'Please write a What If question and answer.'}
           </h1>
           <p className="monitor-copy">
             {state.allSubmitted
               ? 'Waiting for the cards to be shuffled.'
-              : 'Waiting for everyone to submit their card.'}
+              : state.canShuffle
+                ? 'Players who submit before Shuffle is pressed can still join this round.'
+              : 'Shuffle opens after two minutes once at least two cards have been submitted.'}
           </p>
         </>
       )}
@@ -968,23 +972,33 @@ function MonitorRoster({
 }) {
   return (
     <ul className="monitor-roster">
-      {players.map((player) => (
-        <li
-          key={player.id}
-          className={`monitor-player-chip ${player.id === activePlayerId ? 'is-active' : 'is-inactive'}`}
-          aria-label={`${player.nickname}, ${player.id === activePlayerId ? 'active' : 'inactive'}`}
-        >
-          <span className="monitor-player-name">{player.nickname}</span>
-          <span className="monitor-player-state">
-            {player.id === activePlayerId ? 'Active' : 'Inactive'}
-          </span>
-          {showSubmissionStatus && (
-            <span className={player.submitted ? 'monitor-submitted' : 'monitor-pending'}>
-              {player.submitted ? 'Card submitted' : 'Still writing'}
-            </span>
-          )}
-        </li>
-      ))}
+      {players.map((player) => {
+        const isCurrentTurn = player.id === activePlayerId
+        const chipState = showSubmissionStatus
+          ? player.submitted ? 'is-submitted' : 'is-submission-pending'
+          : isCurrentTurn ? 'is-active' : 'is-inactive'
+        const accessibleState = showSubmissionStatus
+          ? player.submitted ? 'submitted' : 'waiting to submit'
+          : isCurrentTurn ? 'taking a turn' : 'not taking a turn'
+
+        return (
+          <li
+            key={player.id}
+            className={`monitor-player-chip ${chipState}`}
+            aria-label={`${player.nickname}, ${accessibleState}`}
+          >
+            <span className="monitor-player-name">{player.nickname}</span>
+            {showSubmissionStatus && (
+              <span className={player.submitted ? 'monitor-submitted' : 'monitor-pending'}>
+                {player.submitted ? 'Card submitted' : 'Still writing'}
+              </span>
+            )}
+            {!player.inRound && (
+              <span className="monitor-pending">Sitting out this round</span>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -1058,13 +1072,15 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
           <p className="stage-copy">
             {room.allSubmitted
               ? 'Everyone has submitted. Any player can shuffle the cards to begin the reveal.'
+              : room.canShuffle
+                ? 'The two-minute wait has passed. Shuffle now to begin with submitted cards; anyone who submits before you shuffle will still join.'
               : 'Your Question and Answer are hidden from the room until they are revealed.'}
           </p>
           <div className="waiting-row">
             <span className="waiting-spinner" aria-hidden="true" />
             <span>{room.players.filter((player) => player.submitted).length} of {room.players.length} cards submitted</span>
           </div>
-          {room.allSubmitted && (
+          {room.canShuffle && (
             <div className="stage-action-row">
               <button className="button button-primary" type="button" onClick={onShuffle}>
                 Shuffle cards
@@ -1128,6 +1144,16 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
         <p className="helper-text">
           {room.players.filter((player) => player.submitted).length} of {room.players.length} players have submitted
         </p>
+        {room.canShuffle && !room.allSubmitted && (
+          <p className="helper-text">
+            Submit before anyone shuffles to take part in this round.
+          </p>
+        )}
+        {!room.canShuffle && (
+          <p className="helper-text">
+            Shuffle becomes available after two minutes if anyone has not submitted, once at least two cards are in.
+          </p>
+        )}
       </div>
     </section>
   )
@@ -1140,6 +1166,18 @@ function RevealPanel({ room, onReveal }) {
   const privateField = getRevealCardField(room)
   const displayedField = privateField ?? currentReveal
   const questionCount = room.reveals.filter((reveal) => reveal.type === 'question').length
+
+  if (!room.inRound) {
+    return (
+      <section className="stage-card reveal-stage">
+        <span className="stage-number">03 / ROUND IN PROGRESS</span>
+        <h2>You’re sitting out this round.</h2>
+        <p className="stage-copy">
+          Your card was not submitted before Shuffle. You’ll be able to play in the next round.
+        </p>
+      </section>
+    )
+  }
 
   return (
     <section className="stage-card reveal-stage">
@@ -1521,9 +1559,11 @@ function PlayersCard({ players, me, now, onRemove }) {
               <span className="player-name">
                 <span>{player.nickname}{player.id === me.id ? ' (you)' : ''}</span>
                 <span className="player-status">
-                  {!player.connected ? timedOut ? 'Needs room decision' : 'Reconnecting'
-                    : player.submitted ? 'Card submitted'
-                      : 'In the room'}
+                  {!player.inRound
+                    ? 'Sitting out this round'
+                    : !player.connected
+                      ? timedOut ? 'Needs room decision' : 'Reconnecting'
+                      : player.submitted ? 'Card submitted' : 'In the room'}
                 </span>
                 {timedOut && (
                   <button

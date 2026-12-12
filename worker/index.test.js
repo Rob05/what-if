@@ -22,9 +22,13 @@ class MemoryStorage {
     this.values.clear()
   }
 
-  async setAlarm() {}
+  async setAlarm(time) {
+    this.alarmAt = time
+  }
 
-  async deleteAlarm() {}
+  async deleteAlarm() {
+    this.alarmAt = null
+  }
 }
 
 function createContext() {
@@ -358,6 +362,81 @@ describe('active room directory', () => {
       const card = room.room.cards.find((item) => item.id === room.room.assignments[player.id])
       expect(card.authorId).not.toBe(player.id)
     }
+  })
+
+  it('enables Shuffle after two minutes and excludes non-submitters from that round only', async () => {
+    const directory = new RoomDirectory(createContext())
+    const ctx = createContext()
+    const room = new Room(ctx, {
+      ROOM_DIRECTORY: createDirectoryBinding(directory),
+    })
+    const initialized = await room.fetch(new Request('https://room.internal/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        roomId: '00000000-0000-0000-0000-000000000011',
+        roomName: 'Timed Shuffle',
+        nickname: 'Host Player',
+      }),
+    }))
+    const { player: host } = await initialized.json()
+    const players = [host]
+    for (const nickname of ['Guest Player', 'Waiting Player']) {
+      const response = await room.fetch(new Request('https://room.internal/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'join', nickname }),
+      }))
+      players.push((await response.json()).player)
+    }
+    for (const player of room.room.players) {
+      player.connected = true
+      player.disconnectedAt = null
+    }
+
+    const act = (player, action, fields = {}) => room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ...player, ...fields }),
+    }))
+    await act(host, 'start-round')
+    expect(ctx.storage.alarmAt).toBe(room.room.submittingStartedAt + 120_000)
+    await act(players[0], 'submit', {
+      question: 'What if clouds were green?',
+      answer: 'Then grass would be blue.',
+    })
+    expect(room.view(room.room, host.playerId).canShuffle).toBe(false)
+
+    room.room.submittingStartedAt = Date.now() - 120_000
+    await room.alarm()
+    expect(room.view(room.room, host.playerId)).toMatchObject({
+      phase: 'submitting',
+      allSubmitted: false,
+      canShuffle: false,
+    })
+    expect(ctx.storage.alarmAt).toBeNull()
+
+    await act(players[1], 'submit', {
+      question: 'What if trees could sing?',
+      answer: 'Then birds would be quiet.',
+    })
+    expect(room.view(room.room, host.playerId).canShuffle).toBe(true)
+    expect(room.monitorView(room.room).canShuffle).toBe(true)
+
+    const shuffled = await act(host, 'shuffle-cards')
+    const state = (await shuffled.json()).state
+    expect(state.players).toEqual([
+      expect.objectContaining({ id: host.playerId, inRound: true }),
+      expect.objectContaining({ id: players[1].playerId, inRound: true }),
+      expect.objectContaining({ id: players[2].playerId, inRound: false }),
+    ])
+    expect(state.canGo).toBe(true)
+
+    const excludedAction = await act(players[2], 'reveal', { type: 'go' })
+    expect(excludedAction.status).toBe(400)
+    expect(await excludedAction.json()).toEqual({
+      error: 'You are not taking part in this round.',
+    })
   })
 
   it('keeps answers private to their reader until the starter reveals the final Answer', async () => {

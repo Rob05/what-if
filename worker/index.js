@@ -3,6 +3,7 @@ import {
   activePlayers,
   addPlayer,
   beginNextRound,
+  canShuffle,
   closeRoom,
   createRoom,
   distributeCards,
@@ -15,7 +16,9 @@ import {
   removePlayer,
   resumeRound,
   reveal,
+  roundPlayers,
   roomIsExpired,
+  SHUFFLE_FALLBACK_MS,
   startRound,
   submitCard,
 } from '../src/game.js'
@@ -525,7 +528,7 @@ export class Room {
         return
       }
 
-      const timedOut = players.some(
+      const timedOut = (room.phase === 'revealing' ? roundPlayers(room) : players).some(
         (player) => !player.connected
           && player.disconnectedAt
           && now - player.disconnectedAt >= RECONNECT_GRACE_MS,
@@ -649,6 +652,7 @@ export class Room {
 
     const active = activePlayers(room)
     const player = playerId ? room.players.find((item) => item.id === playerId) : null
+    const roundPlayerIds = new Set(roundPlayers(room).map((item) => item.id))
     const submittedIds = new Set(room.cards.map((card) => card.authorId))
     const answeredPlayerIds = new Set(room.answeredPlayerIds)
     const canReveal = room.phase === 'revealing'
@@ -667,19 +671,22 @@ export class Room {
         connected: item.connected,
         disconnectedAt: item.disconnectedAt,
         submitted: room.phase === 'submitting' && submittedIds.has(item.id),
+        inRound: !['revealing', 'paused'].includes(room.phase) || roundPlayerIds.has(item.id),
       })),
       allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
+      canShuffle: canShuffle(room),
       nextReveal: room.nextReveal,
       starterId: room.starterId,
       reveals: room.reveals,
-      canGo: canReveal && !room.starterId,
+      canGo: canReveal && Boolean(player && roundPlayerIds.has(player.id)) && !room.starterId,
       canAnswer: canReveal
-        && Boolean(player)
+        && Boolean(player && roundPlayerIds.has(player.id))
         && Boolean(room.starterId)
         && (player.id === room.starterId
           ? room.nextReveal?.playerId === playerId && room.nextReveal.type === 'answer'
           : !room.nextReveal && !answeredPlayerIds.has(player.id)),
       canQuestion: canReveal
+        && Boolean(player && roundPlayerIds.has(player.id))
         && room.nextReveal?.playerId === playerId
         && room.nextReveal.type === 'question',
       myAnswer: canReveal && room.currentAnswer?.playerId === playerId
@@ -692,6 +699,8 @@ export class Room {
       pausedAt: room.pausedAt,
       myPlayerId: player?.id ?? null,
       hasSubmitted: player ? room.phase === 'submitting' && submittedIds.has(player.id) : false,
+      inRound: !['revealing', 'paused'].includes(room.phase)
+        || Boolean(player && roundPlayerIds.has(player.id)),
     }
   }
 
@@ -718,11 +727,14 @@ export class Room {
         connected: player.connected,
         submitted: room.phase === 'submitting'
           && room.cards.some((card) => card.authorId === player.id),
+        inRound: !['revealing', 'paused'].includes(room.phase)
+          || roundPlayers(room).some((item) => item.id === player.id),
       })),
       currentTurnPlayerId: room.phase === 'revealing'
         ? room.nextReveal?.playerId ?? null
         : null,
       allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
+      canShuffle: canShuffle(room),
       currentQuestion: currentQuestion?.type === 'question' ? visibleField(currentQuestion) : null,
       waitingForAnswer: room.phase === 'revealing' && room.nextReveal?.type === 'answer'
         ? room.players.find((player) => player.id === room.nextReveal.playerId)?.nickname ?? null
@@ -755,31 +767,36 @@ export class Room {
     }
     const active = activePlayers(this.room)
     const disconnected = active.filter((player) => !player.connected && player.disconnectedAt)
-    if (!disconnected.length) {
-      await this.ctx.storage.deleteAlarm()
-      return
-    }
     const allDisconnected = active.length > 0 && active.every((player) => !player.connected)
-    if (allDisconnected) {
+    if (allDisconnected && disconnected.length) {
       const roomExpiry = Math.max(
         ...disconnected.map((player) => player.disconnectedAt + RECONNECT_GRACE_MS),
       )
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 1, roomExpiry))
       return
     }
-    if (this.room.phase !== 'revealing') {
-      await this.ctx.storage.deleteAlarm()
-      return
-    }
 
-    const pendingDeadlines = disconnected
-      .map((player) => player.disconnectedAt + RECONNECT_GRACE_MS)
-      .filter((deadline) => deadline > Date.now())
-    if (!pendingDeadlines.length) {
+    const now = Date.now()
+    const deadlines = []
+    if (this.room.phase === 'revealing') {
+      deadlines.push(...roundPlayers(this.room)
+        .filter((player) => !player.connected && player.disconnectedAt)
+        .map((player) => player.disconnectedAt + RECONNECT_GRACE_MS)
+        .filter((deadline) => deadline > now))
+    }
+    if (this.room.phase === 'submitting' && !everyoneSubmitted(this.room)) {
+      const shuffleFallback = (this.room.submittingStartedAt
+        ?? this.room.lastActivityAt
+        ?? now) + SHUFFLE_FALLBACK_MS
+      if (shuffleFallback > now) {
+        deadlines.push(shuffleFallback)
+      }
+    }
+    if (!deadlines.length) {
       await this.ctx.storage.deleteAlarm()
       return
     }
-    const deadline = Math.min(...pendingDeadlines)
+    const deadline = Math.min(...deadlines)
     await this.ctx.storage.setAlarm(Math.max(Date.now() + 1, deadline))
   }
 

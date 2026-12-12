@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addPlayer,
   beginNextRound,
+  canShuffle,
   closeRoom,
   createRoom,
   distributeCards,
@@ -17,6 +18,7 @@ import {
   resumeRound,
   startRound,
   submitCard,
+  SHUFFLE_FALLBACK_MS,
 } from './game.js'
 
 function createPlayers(count) {
@@ -97,6 +99,7 @@ describe('room setup', () => {
     submitCard(room, players[1].id, 'What if trees could sing?', 'Then birds would be quiet.')
     submitCard(room, 'late-player', 'What if the moon was closer?', 'Then tides would be taller.')
     expect(everyoneSubmitted(room)).toBe(true)
+    expect(canShuffle(room)).toBe(true)
     distributeCards(room, () => 0.4)
 
     expect(() => addPlayer(room, {
@@ -104,6 +107,53 @@ describe('room setup', () => {
       nickname: 'After Shuffle',
       token: 'after-token',
     })).toThrow('You can only join between rounds or before cards are shuffled.')
+  })
+
+  it('allows a timed shuffle with submitted players and restores excluded players next round', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    room.submittingStartedAt = 10_000
+    submitCard(room, players[0].id, 'What if clouds were green?', 'Then grass would be blue.')
+    submitCard(room, players[1].id, 'What if trees could sing?', 'Then birds would be quiet.')
+
+    expect(canShuffle(room, 10_000 + SHUFFLE_FALLBACK_MS - 1)).toBe(false)
+    expect(canShuffle(room, 10_000 + SHUFFLE_FALLBACK_MS)).toBe(true)
+
+    distributeCards(room, () => 0.4, 10_000 + SHUFFLE_FALLBACK_MS)
+    expect(room.roundPlayerIds).toEqual(players.slice(0, 2).map((player) => player.id))
+    expect(room.players.every((player) => !player.removed)).toBe(true)
+    expect(() => reveal(room, players[2].id, 'go')).toThrow('You are not taking part in this round.')
+
+    reveal(room, players[0].id, 'go')
+    reveal(room, players[1].id, 'answer')
+    reveal(room, players[1].id, 'question')
+    reveal(room, players[0].id, 'answer')
+    beginNextRound(room)
+    expect(room.roundPlayerIds).toEqual(players.map((player) => player.id))
+  })
+
+  it('does not allow a timed shuffle until at least two cards have been submitted', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    room.submittingStartedAt = 10_000
+    submitCard(room, players[0].id, 'What if clouds were green?', 'Then grass would be blue.')
+
+    expect(canShuffle(room, 10_000 + SHUFFLE_FALLBACK_MS)).toBe(false)
+  })
+
+  it('includes a late submitter who submits before a timed shuffle is pressed', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    room.submittingStartedAt = 10_000
+    submitCard(room, players[0].id, 'What if clouds were green?', 'Then grass would be blue.')
+    submitCard(room, players[1].id, 'What if trees could sing?', 'Then birds would be quiet.')
+    const shuffleTime = 10_000 + SHUFFLE_FALLBACK_MS
+
+    expect(canShuffle(room, shuffleTime)).toBe(true)
+    submitCard(room, players[2].id, 'What if the moon was closer?', 'Then tides would be taller.')
+    expect(everyoneSubmitted(room)).toBe(true)
+    distributeCards(room, () => 0.4, shuffleTime)
+    expect(room.roundPlayerIds).toEqual(players.map((player) => player.id))
   })
 
   it('requires each question to begin with What if', () => {

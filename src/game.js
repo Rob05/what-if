@@ -3,6 +3,7 @@ export const MAX_FIELD_LENGTH = 500
 export const MIN_NAME_LENGTH = 4
 export const MAX_NAME_LENGTH = 39
 export const RECONNECT_GRACE_MS = 30_000
+export const SHUFFLE_FALLBACK_MS = 120_000
 
 export function normalizeRoomName(value) {
   const roomName = typeof value === 'string' ? value.trim() : ''
@@ -48,6 +49,7 @@ export function createRoom(roomId, now = Date.now(), roomName = null) {
     history: [],
     gameEnded: false,
     players: [],
+    roundPlayerIds: [],
     cards: [],
     assignments: {},
     starterId: null,
@@ -57,6 +59,7 @@ export function createRoom(roomId, now = Date.now(), roomName = null) {
     currentAnswer: null,
     answeredPlayerIds: [],
     pausedAt: null,
+    submittingStartedAt: null,
   }
 }
 
@@ -81,6 +84,12 @@ export function addPlayer(room, { id, nickname, token, now = Date.now() }) {
     disconnectedAt: now,
     removed: false,
   })
+  if (room.phase === 'submitting') {
+    room.roundPlayerIds ??= activePlayers(room).map((player) => player.id)
+    if (!room.roundPlayerIds.includes(id)) {
+      room.roundPlayerIds.push(id)
+    }
+  }
   room.lastActivityAt = now
 }
 
@@ -97,6 +106,8 @@ export function startRound(room) {
   }
 
   room.phase = 'submitting'
+  room.roundPlayerIds = activePlayers(room).map((player) => player.id)
+  room.submittingStartedAt = Date.now()
   room.gameEnded = false
   room.roundNumber += 1
   room.cards = []
@@ -174,17 +185,34 @@ export function submitCard(room, playerId, question, answer) {
 
 export function everyoneSubmitted(room) {
   const submittedIds = new Set(room.cards.map((card) => card.authorId))
-  const players = activePlayers(room)
+  const players = roundPlayers(room)
   return players.length >= MIN_PLAYERS && players.every((player) => submittedIds.has(player.id))
 }
 
-export function distributeCards(room, random = Math.random) {
-  if (room.phase !== 'submitting' || !everyoneSubmitted(room)) {
+export function canShuffle(room, now = Date.now()) {
+  if (room.phase !== 'submitting') {
+    return false
+  }
+  if (everyoneSubmitted(room)) {
+    return true
+  }
+  const submittedIds = new Set(room.cards.map((card) => card.authorId))
+  const submittedPlayers = roundPlayers(room).filter((player) => submittedIds.has(player.id))
+  return submittedPlayers.length >= MIN_PLAYERS
+    && now >= (room.submittingStartedAt ?? room.lastActivityAt ?? now) + SHUFFLE_FALLBACK_MS
+}
+
+export function distributeCards(room, random = Math.random, now = Date.now()) {
+  if (!canShuffle(room, now)) {
     throw new Error('Wait until every active player has submitted a card.')
   }
 
   const cardsByAuthor = new Map(room.cards.map((card) => [card.authorId, card]))
-  const shuffled = [...activePlayers(room)]
+  const shuffled = roundPlayers(room).filter((player) => cardsByAuthor.has(player.id))
+  if (shuffled.length < MIN_PLAYERS) {
+    throw new Error(`At least ${MIN_PLAYERS} players must submit a card before shuffling.`)
+  }
+  room.roundPlayerIds = shuffled.map((player) => player.id)
 
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
     const swapIndex = Math.min(index, Math.floor(random() * (index + 1)))
@@ -205,7 +233,7 @@ export function distributeCards(room, random = Math.random) {
 }
 
 export function reveal(room, playerId, type) {
-  requireActivePlayer(room, playerId)
+  requireRoundPlayer(room, playerId)
   if (room.phase !== 'revealing') {
     throw new Error('There is nothing to reveal right now.')
   }
@@ -280,7 +308,7 @@ export function resumeRound(room) {
   if (room.phase !== 'paused') {
     throw new Error('The round is not paused.')
   }
-  const players = activePlayers(room)
+  const players = roundPlayers(room)
   if (!players.length || players.some((player) => !player.connected)) {
     throw new Error('All remaining active players must be connected before resuming.')
   }
@@ -290,10 +318,14 @@ export function resumeRound(room) {
 
 export function removePlayer(room, playerId) {
   const player = requireActivePlayer(room, playerId)
+  if (['submitting', 'revealing', 'paused'].includes(room.phase)) {
+    room.roundPlayerIds ??= activePlayers(room).map((item) => item.id)
+  }
   player.removed = true
   player.connected = false
   player.connectionId = null
   player.disconnectedAt = null
+  room.roundPlayerIds = (room.roundPlayerIds ?? []).filter((id) => id !== playerId)
 
   if (room.phase === 'submitting') {
     room.cards = room.cards.filter((card) => card.authorId !== playerId)
@@ -301,6 +333,8 @@ export function removePlayer(room, playerId) {
       room.phase = 'lobby'
       room.roundNumber = Math.max(0, room.roundNumber - 1)
       room.cards = []
+      room.roundPlayerIds = []
+      room.submittingStartedAt = null
     }
   }
   if (['revealing', 'paused'].includes(room.phase) && room.assignments[playerId]) {
@@ -351,8 +385,23 @@ export function requireActivePlayer(room, playerId) {
   return player
 }
 
-function createReveal(room, playerId, type) {
+export function roundPlayers(room) {
+  const roundPlayerIds = new Set(
+    room.roundPlayerIds ?? activePlayers(room).map((player) => player.id),
+  )
+  return activePlayers(room).filter((player) => roundPlayerIds.has(player.id))
+}
+
+export function requireRoundPlayer(room, playerId) {
   const player = requireActivePlayer(room, playerId)
+  if (!roundPlayers(room).some((item) => item.id === playerId)) {
+    throw new Error('You are not taking part in this round.')
+  }
+  return player
+}
+
+function createReveal(room, playerId, type) {
+  const player = requireRoundPlayer(room, playerId)
   const cardId = room.assignments[playerId]
   const card = room.cards.find((item) => item.id === cardId)
   if (!card) {
@@ -374,7 +423,7 @@ function createReveal(room, playerId, type) {
 
 function offerNextAnswerOrStarterAnswer(room) {
   const answered = new Set(room.answeredPlayerIds)
-  const nextAnswerer = activePlayers(room).find(
+  const nextAnswerer = roundPlayers(room).find(
     (player) => player.id !== room.starterId && !answered.has(player.id),
   )
   if (nextAnswerer) {
@@ -421,6 +470,7 @@ function archiveCompletedRound(room) {
 }
 
 function resetRound(room) {
+  room.roundPlayerIds = []
   room.cards = []
   room.assignments = {}
   room.starterId = null
@@ -430,4 +480,5 @@ function resetRound(room) {
   room.currentAnswer = null
   room.answeredPlayerIds = []
   room.pausedAt = null
+  room.submittingStartedAt = null
 }

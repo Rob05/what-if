@@ -1386,37 +1386,54 @@ p {
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--paper);
+  color: var(--ink);
   font-size: 14px;
 }
 
 .monitor-player-chip.is-active {
-  border-color: #38764d;
-  background: #e8f3eb;
+  border-color: #166534;
+  background: #166534;
+  color: #fff;
 }
 
 .monitor-player-chip.is-inactive {
-  color: var(--muted);
+  border-color: #d1d5db;
+  background: #e5e7eb;
+  color: #4b5563;
+}
+
+.monitor-player-chip.is-submission-pending {
+  border-color: #b42318;
+  background: #b42318;
+  color: #fff;
+}
+
+.monitor-player-chip.is-submitted {
+  border-color: #42474f;
+  background: #42474f;
+  color: #fff;
 }
 
 .monitor-player-name {
   font-weight: 700;
 }
 
-.monitor-player-state,
 .monitor-roster .monitor-submitted,
 .monitor-roster .monitor-pending {
-  color: var(--muted);
   font-size: 12px;
   font-weight: 600;
 }
 
-.monitor-player-chip.is-active .monitor-player-state,
 .monitor-roster .monitor-submitted {
-  color: #38764d;
+  color: inherit;
 }
 
 .monitor-roster .monitor-pending {
   color: #a64b20;
+}
+
+.monitor-player-chip.is-submission-pending .monitor-pending {
+  color: inherit;
 }
 
 .monitor-reveal {
