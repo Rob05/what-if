@@ -904,10 +904,24 @@ function MonitorPage({ roomId, onLeave }) {
 
 export function MonitorDisplay({ state }) {
   const roomName = state.roomName ?? `Room ${shortRoomId(state.id)}`
+  const question = state.phase === 'completed'
+    ? state.finalPair?.question ?? null
+    : ['revealing', 'paused'].includes(state.phase)
+      ? state.currentQuestion
+      : null
+  const answer = state.phase === 'completed'
+    ? state.finalPair?.answer ?? null
+    : ['revealing', 'paused'].includes(state.phase)
+      ? state.currentAnswer
+      : null
 
   return (
     <section className="monitor-display" aria-live="polite">
       <p className="eyebrow">{roomName} · ROOM MONITOR</p>
+      <div className="monitor-status" role="status" aria-live="polite">
+        {monitorStatus(state)}
+      </div>
+      <MonitorReveal question={question} answer={answer} />
       <MonitorRoster
         players={state.players}
         questionPlayerId={state.phase === 'revealing' ? state.currentQuestion?.playerId : null}
@@ -915,56 +929,42 @@ export function MonitorDisplay({ state }) {
         waitingForFirstReveal={state.phase === 'revealing' && !state.currentQuestion}
         showSubmissionStatus={state.phase === 'submitting'}
       />
-      {state.phase === 'lobby' && (
-        <h1>Waiting for players to join</h1>
-      )}
-      {state.phase === 'submitting' && (
-        <>
-          <h1>
-            {state.allSubmitted
-              ? 'Everyone has submitted.'
-              : state.canShuffle
-                ? 'Shuffle is available.'
-              : 'Please write a What If question and answer.'}
-          </h1>
-          <p className="monitor-copy">
-            {state.allSubmitted
-              ? 'Waiting for the cards to be shuffled.'
-              : state.canShuffle
-                ? 'Players who submit before Shuffle is pressed can still join this round.'
-              : 'Shuffle opens after two minutes once at least two cards have been submitted.'}
-          </p>
-        </>
-      )}
-      {state.phase === 'revealing' && (
-        state.currentQuestion ? (
-          <>
-            <MonitorReveal question={state.currentQuestion} answer={state.currentAnswer} />
-            {state.waitingForAnswer && (
-              <h1>Waiting on {state.waitingForAnswer} for the answer.</h1>
-            )}
-          </>
-        ) : (
-          <h1>Waiting for the first player</h1>
-        )
-      )}
-      {state.phase === 'paused' && (
-        <>
-          <p className="eyebrow">ROUND PAUSED</p>
-          {state.currentQuestion && (
-            <MonitorReveal question={state.currentQuestion} answer={state.currentAnswer} />
-          )}
-          <h1>Waiting for the game to resume</h1>
-        </>
-      )}
-      {state.phase === 'completed' && state.finalPair && (
-        <MonitorReveal
-          question={state.finalPair.question}
-          answer={state.finalPair.answer}
-        />
-      )}
     </section>
   )
+}
+
+function monitorStatus(state) {
+  if (state.phase === 'lobby') {
+    return 'Waiting for players to join'
+  }
+  if (state.phase === 'submitting') {
+    if (state.allSubmitted) {
+      return 'Everyone has submitted. Waiting for the cards to be shuffled.'
+    }
+    if (state.canShuffle) {
+      return 'Shuffle is available. Players who submit before Shuffle is pressed can still join this round.'
+    }
+    return 'Please write a What If question and answer. Shuffle opens after two minutes once at least two cards have been submitted.'
+  }
+  if (state.phase === 'revealing') {
+    if (!state.currentQuestion) {
+      return 'Waiting for the first player'
+    }
+    if (state.currentAnswer) {
+      return `Waiting on ${state.currentAnswer.playerNickname} to reveal their question.`
+    }
+    if (state.waitingForAnswer) {
+      return `Waiting on ${state.waitingForAnswer} to reveal their answer.`
+    }
+    return `Waiting for someone to answer ${state.currentQuestion.playerNickname}'s question.`
+  }
+  if (state.phase === 'paused') {
+    return 'Waiting for the game to resume'
+  }
+  if (state.phase === 'completed') {
+    return "Great game... let's play another round"
+  }
+  return 'Room status unavailable'
 }
 
 function MonitorRoster({
@@ -1019,17 +1019,19 @@ function MonitorRoster({
 
 function MonitorReveal({ question, answer }) {
   return (
-    <div className="monitor-reveal">
+    <div className="monitor-reveal" role="group" aria-label="Question and answer card">
       <div className="monitor-field">
-        <span className="monitor-field-label">QUESTION · {question.playerNickname}</span>
-        <p>{question.text}</p>
+        <span className="monitor-field-label">
+          QUESTION{question ? ` · ${question.playerNickname}` : ''}
+        </span>
+        <p>{question?.text}</p>
       </div>
-      {answer && (
-        <div className="monitor-field monitor-answer">
-          <span className="monitor-field-label">ANSWER · {answer.playerNickname}</span>
-          <p>{answer.text}</p>
-        </div>
-      )}
+      <div className="monitor-field monitor-answer">
+        <span className="monitor-field-label">
+          ANSWER{answer ? ` · ${answer.playerNickname}` : ''}
+        </span>
+        <p>{answer?.text}</p>
+      </div>
     </div>
   )
 }
@@ -1173,7 +1175,7 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
   )
 }
 
-function RevealPanel({ room, onReveal }) {
+export function RevealPanel({ room, onReveal }) {
   const [activeTab, setActiveTab] = useState('card')
   const action = room.nextReveal
   const currentReveal = room.reveals.at(-1)
@@ -1237,9 +1239,10 @@ function RevealPanel({ room, onReveal }) {
           <div className={`current-reveal reveal-${displayedField.type}`} aria-live="polite" aria-atomic="true">
             <span className="reveal-label">
               {displayedField.type === 'question' ? 'QUESTION' : 'ANSWER'}
-              {privateField
-                ? ` · CARD BY ${privateField.authorNickname ?? 'AUTHOR UNAVAILABLE'}`
-                : ` · CARD BY ${currentReveal.authorNickname ?? 'AUTHOR UNAVAILABLE'}`}
+              <CardAttribution
+                playedBy={privateField ? nicknameFor(room, room.myPlayerId) : currentReveal?.nickname}
+                writtenBy={displayedField.authorNickname}
+              />
             </span>
             <p>{displayedField.text}</p>
           </div>
@@ -1306,8 +1309,7 @@ function RevealPanel({ room, onReveal }) {
                 <div>
                   <span className="reveal-label">
                     {reveal.type === 'question' ? 'QUESTION' : 'ANSWER'}
-                    {' · CARD BY '}
-                    {reveal.authorNickname ?? 'AUTHOR UNAVAILABLE'}
+                    <CardAttribution playedBy={reveal.nickname} writtenBy={reveal.authorNickname} />
                   </span>
                   <p>{reveal.text}</p>
                 </div>
@@ -1404,7 +1406,11 @@ function CompletedPanel({ room, onNextRound, onEndGame }) {
       {finalAnswer && !reviewing && (
         <div className="current-reveal reveal-answer" aria-live="polite" aria-atomic="true">
           <span className="reveal-label">
-            FINAL ANSWER · CARD BY {finalAnswer.authorNickname ?? 'AUTHOR UNAVAILABLE'}
+            FINAL ANSWER
+            <CardAttribution
+              playedBy={finalAnswer.nickname}
+              writtenBy={finalAnswer.authorNickname}
+            />
           </span>
           <p>{finalAnswer.text}</p>
         </div>
@@ -1456,7 +1462,18 @@ function RoundHistory({ history }) {
   )
 }
 
-function RevealPairs({ reveals }) {
+function CardAttribution({ playedBy, writtenBy }) {
+  return (
+    <>
+      {' · CARD PLAYED BY '}
+      {playedBy ?? 'PLAYER UNAVAILABLE'}
+      {' · WRITTEN BY '}
+      {writtenBy ?? 'AUTHOR UNAVAILABLE'}
+    </>
+  )
+}
+
+export function RevealPairs({ reveals }) {
   const pairs = pairRevealsBySequence(reveals)
 
   return (
@@ -1467,13 +1484,15 @@ function RevealPairs({ reveals }) {
           <div className="reveal-pair-fields">
             <div className="reveal-pair-field">
               <span className="reveal-label">
-                QUESTION · CARD BY {question.authorNickname ?? 'AUTHOR UNAVAILABLE'}
+                QUESTION
+                <CardAttribution playedBy={question.nickname} writtenBy={question.authorNickname} />
               </span>
               <p>{question.text}</p>
             </div>
             <div className="reveal-pair-field reveal-answer">
               <span className="reveal-label">
-                NEXT ANSWER · CARD BY {answer.authorNickname ?? 'AUTHOR UNAVAILABLE'}
+                NEXT ANSWER
+                <CardAttribution playedBy={answer.nickname} writtenBy={answer.authorNickname} />
               </span>
               <p>{answer.text}</p>
             </div>

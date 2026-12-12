@@ -1341,9 +1341,9 @@ p {
   width: min(100%, 1200px);
   flex: 1;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   align-self: center;
-  padding: clamp(36px, 8vh, 100px) 0;
+  padding: clamp(24px, 5vh, 60px) 0;
 }
 
 .monitor-display > .eyebrow,
@@ -1352,7 +1352,6 @@ p {
   color: var(--violet);
 }
 
-.monitor-display h1,
 .monitor-access h1 {
   max-width: 1050px;
   margin-bottom: 28px;
@@ -1363,17 +1362,27 @@ p {
   line-height: 1.04;
 }
 
-.monitor-copy {
-  margin: -12px 0 30px;
-  color: var(--muted);
-  font-size: clamp(16px, 2vw, 22px);
+.monitor-status {
+  display: flex;
+  min-height: 84px;
+  align-items: center;
+  margin-bottom: 18px;
+  padding: 18px 24px;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--violet);
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: clamp(18px, 2.4vw, 28px);
+  font-weight: 700;
+  line-height: 1.25;
 }
 
 .monitor-roster {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 0 0 32px;
+  margin: 28px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -1450,16 +1459,21 @@ p {
 
 .monitor-reveal {
   display: grid;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--paper);
+  box-shadow: 0 16px 45px rgba(58, 46, 28, 0.05);
 }
 
 .monitor-field {
-  padding: 0 0 24px;
+  min-height: 170px;
+  padding: clamp(20px, 3vw, 34px);
   border-bottom: 1px solid var(--line);
 }
 
 .monitor-field:last-child {
-  padding-bottom: 0;
   border-bottom: 0;
 }
 

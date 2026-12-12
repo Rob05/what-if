@@ -4,6 +4,8 @@ Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-top
 
 ## 2026-12-12
 
+- [Monitor stable display](2026-12-12-monitor-stable-display.md) — Place a persistent Question/Answer card below the monitor status and keep status updates in a dedicated bar.
+- [Round review card attribution](2026-12-12-round-review-card-attribution.md) — Distinguish the player who played each field from its writer throughout reveals and reviews.
 - [Monitor chip action colors](2026-12-12-monitor-chip-action-colors.md) — Distinguish unrevealed cards, Question and Answer actions, and fully revealed cards with monitor chip colors.
 - [Monitor chip state colors](2026-12-12-monitor-chip-state-colors.md) — Use color to show card-submission and turn status on monitor chips, without visible Active/Inactive labels.
 - [Shuffle after incomplete submissions](2026-12-12-shuffle-timeout.md) — Make Shuffle available after two minutes when submissions are incomplete, while admitting late submissions until Shuffle is pressed.
