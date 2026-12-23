@@ -1,4 +1,7 @@
 import {
+  canManagePlayOrder,
+  canPlayerAnswer,
+  canSkipDisconnectedPlayer,
   RECONNECT_GRACE_MS,
   activePlayers,
   addPlayer,
@@ -9,9 +12,13 @@ import {
   distributeCards,
   endGame,
   everyoneSubmitted,
+  expectedAnswerPlayerId,
   normalizeNickname,
   normalizeRoomName,
-  pauseRound,
+  orderControllerId,
+  orderedActivePlayers,
+  restoreRemovedPlayer,
+  removeExpiredDisconnectedPlayerFromRound,
   removeExpiredDisconnectedPlayer,
   removePlayer,
   resumeRound,
@@ -19,12 +26,36 @@ import {
   roundPlayers,
   roomIsExpired,
   SHUFFLE_FALLBACK_MS,
+  setPlayOrder,
+  setUseConfiguredOrder,
+  skipDisconnectedPlayer,
   startRound,
   submitCard,
+  usesConfiguredOrder,
 } from '../src/game.js'
 
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' }
 const MAX_MONITOR_SESSIONS = 100
+
+function migratePlayOrder(room) {
+  room.creatorId ??= room.players?.[0]?.id ?? null
+  if (!Array.isArray(room.playOrder)) {
+    room.playOrder = []
+  }
+  for (const player of room.players ?? []) {
+    if (!room.playOrder.includes(player.id)) {
+      room.playOrder.push(player.id)
+    }
+  }
+  if (typeof room.useConfiguredOrder !== 'boolean') {
+    room.useConfiguredOrder = true
+  }
+  if (typeof room.roundUsesConfiguredOrder !== 'boolean') {
+    room.roundUsesConfiguredOrder = ['revealing', 'paused'].includes(room.phase)
+      ? false
+      : null
+  }
+}
 
 export default {
   async fetch(request, env) {
@@ -158,6 +189,9 @@ export class Room {
     this.queue = Promise.resolve()
     this.ready = ctx.blockConcurrencyWhile(async () => {
       this.room = await ctx.storage.get('room') ?? null
+      if (this.room) {
+        migratePlayOrder(this.room)
+      }
     })
   }
 
@@ -274,8 +308,8 @@ export class Room {
     const url = new URL(request.url)
     const playerId = url.searchParams.get('playerId')
     const token = url.searchParams.get('token')
-    const player = this.findPlayer(this.room, playerId, token)
-    if (!player) {
+    const player = this.findPlayer(this.room, playerId, token, true)
+    if (!player || (player.removed && !player.rejoinable)) {
       return json({ error: 'Player session is not valid for this room.' }, 401)
     }
 
@@ -286,7 +320,19 @@ export class Room {
     server.serializeAttachment({ playerId, connectionId })
 
     await this.mutate((room) => {
-      const currentPlayer = this.findPlayer(room, playerId, token)
+      const currentPlayer = this.findPlayer(room, playerId, token, true)
+      if (!currentPlayer || (currentPlayer.removed && !currentPlayer.rejoinable)) {
+        throw new HttpError('Player session is not valid for this room.', 401)
+      }
+      if (currentPlayer.removed) {
+        restoreRemovedPlayer(room, currentPlayer.id)
+      }
+      if (room.phase === 'submitting') {
+        room.roundPlayerIds ??= activePlayers(room).map((item) => item.id)
+        if (!room.roundPlayerIds.includes(currentPlayer.id)) {
+          room.roundPlayerIds.push(currentPlayer.id)
+        }
+      }
       currentPlayer.connected = true
       currentPlayer.connectionId = connectionId
       currentPlayer.disconnectedAt = null
@@ -404,6 +450,18 @@ export class Room {
         }
 
         switch (body.action) {
+          case 'set-play-order':
+            if (!canManagePlayOrder(room, actor.id)) {
+              throw new HttpError('Only the current room host can change the play order.', 403)
+            }
+            setPlayOrder(room, body.playerIds)
+            break
+          case 'set-play-order-mode':
+            if (!canManagePlayOrder(room, actor.id)) {
+              throw new HttpError('Only the current room host can change the play order.', 403)
+            }
+            setUseConfiguredOrder(room, body.enabled)
+            break
           case 'start-round':
             startRound(room)
             break
@@ -425,6 +483,22 @@ export class Room {
           case 'reveal':
             reveal(room, actor.id, body.type)
             break
+          case 'skip-player': {
+            const target = room.players.find((player) => player.id === body.targetPlayerId)
+            if (!target || target.removed) {
+              throw new HttpError('That player is no longer in this room.', 404)
+            }
+            skipDisconnectedPlayer(room, target.id)
+            break
+          }
+          case 'remove-round-player': {
+            const target = room.players.find((player) => player.id === body.targetPlayerId)
+            if (!target || target.removed) {
+              throw new HttpError('That player is no longer in this room.', 404)
+            }
+            removeExpiredDisconnectedPlayerFromRound(room, target.id)
+            break
+          }
           case 'remove-player': {
             const target = room.players.find((player) => player.id === body.targetPlayerId)
             if (!target || target.removed) {
@@ -440,6 +514,9 @@ export class Room {
             resumeRound(room)
             break
           case 'leave':
+            if (actor.id === room.creatorId) {
+              room.playOrder = (room.playOrder ?? []).filter((id) => id !== actor.id)
+            }
             removePlayer(room, actor.id)
             break
           default:
@@ -525,16 +602,6 @@ export class Room {
         (player) => player.disconnectedAt && now - player.disconnectedAt >= RECONNECT_GRACE_MS,
       )) {
         room.phase = 'expired'
-        return
-      }
-
-      const timedOut = (room.phase === 'revealing' ? roundPlayers(room) : players).some(
-        (player) => !player.connected
-          && player.disconnectedAt
-          && now - player.disconnectedAt >= RECONNECT_GRACE_MS,
-      )
-      if (timedOut && room.phase === 'revealing') {
-        pauseRound(room, now)
       }
     })
 
@@ -654,8 +721,10 @@ export class Room {
     const player = playerId ? room.players.find((item) => item.id === playerId) : null
     const roundPlayerIds = new Set(roundPlayers(room).map((item) => item.id))
     const submittedIds = new Set(room.cards.map((card) => card.authorId))
-    const answeredPlayerIds = new Set(room.answeredPlayerIds)
+    const deferredPlayerIds = new Set(room.deferredPlayerIds ?? [])
     const canReveal = room.phase === 'revealing'
+    const hasRoundMembership = ['submitting', 'revealing', 'paused'].includes(room.phase)
+    const configuredRoundOrder = usesConfiguredOrder(room)
 
     return {
       id: room.id,
@@ -665,26 +734,38 @@ export class Room {
       roundNumber: room.roundNumber,
       history: room.history ?? [],
       gameEnded: room.gameEnded ?? false,
+      creatorId: room.creatorId ?? null,
+      orderControllerId: orderControllerId(room),
+      canManagePlayOrder: Boolean(player && canManagePlayOrder(room, player.id)),
+      playOrder: orderedActivePlayers(room).map((item) => item.id),
+      useConfiguredOrder: room.useConfiguredOrder ?? true,
+      roundUsesConfiguredOrder: configuredRoundOrder,
+      expectedAnswerPlayerId: expectedAnswerPlayerId(room),
       players: active.map((item) => ({
         id: item.id,
         nickname: item.nickname,
         connected: item.connected,
         disconnectedAt: item.disconnectedAt,
         submitted: room.phase === 'submitting' && submittedIds.has(item.id),
-        inRound: !['revealing', 'paused'].includes(room.phase) || roundPlayerIds.has(item.id),
+        deferred: deferredPlayerIds.has(item.id),
+        inRound: !hasRoundMembership || roundPlayerIds.has(item.id),
+        canSkip: canSkipDisconnectedPlayer(room, item.id),
       })),
       allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
       canShuffle: canShuffle(room),
       nextReveal: room.nextReveal,
       starterId: room.starterId,
       reveals: room.reveals,
-      canGo: canReveal && Boolean(player && roundPlayerIds.has(player.id)) && !room.starterId,
+      canGo: canReveal
+        && Boolean(player && roundPlayerIds.has(player.id))
+        && !room.starterId
+        && (!configuredRoundOrder || roundPlayers(room)[0]?.id === player.id),
       canAnswer: canReveal
         && Boolean(player && roundPlayerIds.has(player.id))
         && Boolean(room.starterId)
         && (player.id === room.starterId
           ? room.nextReveal?.playerId === playerId && room.nextReveal.type === 'answer'
-          : !room.nextReveal && !answeredPlayerIds.has(player.id)),
+          : canPlayerAnswer(room, player.id)),
       canQuestion: canReveal
         && Boolean(player && roundPlayerIds.has(player.id))
         && room.nextReveal?.playerId === playerId
@@ -699,7 +780,7 @@ export class Room {
       pausedAt: room.pausedAt,
       myPlayerId: player?.id ?? null,
       hasSubmitted: player ? room.phase === 'submitting' && submittedIds.has(player.id) : false,
-      inRound: !['revealing', 'paused'].includes(room.phase)
+      inRound: !hasRoundMembership
         || Boolean(player && roundPlayerIds.has(player.id)),
     }
   }
@@ -708,8 +789,11 @@ export class Room {
     const currentQuestion = ['revealing', 'paused'].includes(room.phase)
       ? room.reveals.at(-1)
       : null
-    const finalQuestion = room.phase === 'completed' ? room.reveals.at(-2) : null
-    const finalAnswer = room.phase === 'completed' ? room.reveals.at(-1) : null
+    const lastReveal = room.phase === 'completed' ? room.reveals.at(-1) : null
+    const finalQuestion = room.phase === 'completed'
+      ? lastReveal?.type === 'question' ? lastReveal : room.reveals.at(-2)
+      : null
+    const finalAnswer = lastReveal?.type === 'answer' ? lastReveal : null
     const visibleField = (field) => field ? {
       playerId: field.playerId,
       playerNickname: room.players.find((player) => player.id === field.playerId)?.nickname
@@ -728,7 +812,7 @@ export class Room {
         connected: player.connected,
         submitted: room.phase === 'submitting'
           && room.cards.some((card) => card.authorId === player.id),
-        inRound: !['revealing', 'paused'].includes(room.phase)
+        inRound: !['submitting', 'revealing', 'paused'].includes(room.phase)
           || roundPlayers(room).some((item) => item.id === player.id),
       })),
       currentTurnPlayerId: room.phase === 'revealing'
@@ -743,21 +827,23 @@ export class Room {
       currentAnswer: room.currentAnswer && room.nextReveal?.type !== 'answer'
         ? visibleField(room.currentAnswer)
         : null,
-      finalPair: finalQuestion?.type === 'question' && finalAnswer?.type === 'answer'
+      finalPair: finalQuestion?.type === 'question'
         ? {
           question: visibleField(finalQuestion),
-          answer: visibleField(finalAnswer),
+          answer: finalAnswer?.type === 'answer' ? visibleField(finalAnswer) : null,
         }
         : null,
     }
   }
 
-  findPlayer(room, playerId, token) {
+  findPlayer(room, playerId, token, includeRemoved = false) {
     if (!playerId || !token) {
       return null
     }
     return room.players.find(
-      (player) => player.id === playerId && player.token === token && !player.removed,
+      (player) => player.id === playerId
+        && player.token === token
+        && (!player.removed || includeRemoved),
     ) ?? null
   }
 
@@ -779,6 +865,13 @@ export class Room {
 
     const now = Date.now()
     const deadlines = []
+    const creator = this.room.players.find((player) => player.id === this.room.creatorId)
+    if (creator && !creator.connected && creator.disconnectedAt) {
+      const creatorHandoff = creator.disconnectedAt + RECONNECT_GRACE_MS
+      if (creatorHandoff > now) {
+        deadlines.push(creatorHandoff)
+      }
+    }
     if (this.room.phase === 'revealing') {
       deadlines.push(...roundPlayers(this.room)
         .filter((player) => !player.connected && player.disconnectedAt)

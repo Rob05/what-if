@@ -543,11 +543,15 @@ function RoomPage({ roomId, onLeave }) {
             room={room}
             me={myPlayer}
             now={now}
+            onSetPlayOrder={(playerIds) => act('set-play-order', { playerIds })}
+            onSetConfiguredOrder={(enabled) => act('set-play-order-mode', { enabled })}
             joinUrl={joinUrl}
             monitorUrl={monitorUrl}
             onCopy={copyInvite}
             onCopyMonitor={copyMonitorLink}
-            onRemove={(targetPlayerId) => act('remove-player', { targetPlayerId })}
+            onSkip={(targetPlayerId) => act('skip-player', { targetPlayerId })}
+            onRemoveFromRound={(targetPlayerId) => act('remove-round-player', { targetPlayerId })}
+            onRemoveFromRoom={(targetPlayerId) => act('remove-player', { targetPlayerId })}
             onLeave={() => act('leave')}
           />
         </div>
@@ -1078,6 +1082,18 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
   const [answer, setAnswer] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
+  if (!room.inRound) {
+    return (
+      <section className="stage-card">
+        <span className="stage-number">02 / WRITE A CARD</span>
+        <h2>You’re sitting out this round.</h2>
+        <p className="stage-copy">
+          Reconnect before the cards are shuffled to rejoin this round and submit your card.
+        </p>
+      </section>
+    )
+  }
+
   if (me.submitted) {
     return (
       <section className="stage-card">
@@ -1182,6 +1198,9 @@ export function RevealPanel({ room, onReveal }) {
   const privateField = getRevealCardField(room)
   const displayedField = privateField ?? currentReveal
   const questionCount = room.reveals.filter((reveal) => reveal.type === 'question').length
+  const firstRoundPlayerId = room.playOrder?.find((playerId) => room.players.some(
+    (player) => player.id === playerId && player.inRound,
+  ))
 
   if (!room.inRound) {
     return (
@@ -1223,7 +1242,11 @@ export function RevealPanel({ room, onReveal }) {
         </h2>
         <p className="stage-copy">
           {room.canGo
-            ? 'Choose Go. The first player to press it starts by reading their Question.'
+            ? room.roundUsesConfiguredOrder
+              ? 'Choose Go to start the round and read your Question.'
+              : 'Choose Go. The first player to press it starts by reading their Question.'
+            : !room.starterId && room.roundUsesConfiguredOrder
+              ? `Waiting for ${nicknameFor(room, firstRoundPlayerId)} to start the round.`
             : action?.type === 'question'
               ? `${nicknameFor(room, action.playerId)} is reading an Answer privately.`
               : action?.type === 'answer'
@@ -1231,8 +1254,12 @@ export function RevealPanel({ room, onReveal }) {
                   ? 'Press Answer to reveal the final Answer on the monitor and complete the round.'
                   : `${nicknameFor(room, action.playerId)} is reading the final Answer privately.`
                 : room.canAnswer
-                  ? 'The first eligible player to choose Answer gets to read it.'
-                  : 'Waiting for an eligible player to choose Answer.'}
+                  ? room.roundUsesConfiguredOrder
+                    ? 'It is your turn to answer.'
+                    : 'The first eligible player to choose Answer gets to read it.'
+                  : room.roundUsesConfiguredOrder && room.expectedAnswerPlayerId
+                    ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to choose Answer.`
+                    : 'Waiting for an eligible player to choose Answer.'}
         </p>
 
         {displayedField && (
@@ -1292,14 +1319,22 @@ export function RevealPanel({ room, onReveal }) {
         <h2>{questionCount} {questionCount === 1 ? 'question' : 'questions'} revealed</h2>
         <p className="stage-copy" aria-live="polite">
           {room.canGo
-            ? 'Any player may select Go to start.'
+            ? room.roundUsesConfiguredOrder
+              ? 'The first participating player in the configured order may select Go to start.'
+              : 'Any player may select Go to start.'
+            : !room.starterId && room.roundUsesConfiguredOrder
+              ? `Waiting for ${nicknameFor(room, firstRoundPlayerId)} to start.`
             : action
               ? action.type === 'question'
                 ? `${nicknameFor(room, action.playerId)} is reading an Answer and can then reveal their Question.`
                 : `${nicknameFor(room, action.playerId)} can reveal the final Answer to complete the round.`
               : room.canAnswer
-                ? 'Answer is open to players who have not taken a turn.'
-                : 'Waiting for the next eligible player.'}
+                ? room.roundUsesConfiguredOrder
+                  ? 'The next player in the configured order may answer.'
+                  : 'Answer is open to players who have not taken a turn.'
+                : room.roundUsesConfiguredOrder && room.expectedAnswerPlayerId
+                  ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to answer.`
+                  : 'Waiting for the next eligible player.'}
         </p>
         {room.reveals.length > 0 ? (
           <ol className="reveal-list" aria-label="Revealed questions in order">
@@ -1503,7 +1538,21 @@ export function RevealPairs({ reveals }) {
   )
 }
 
-function RoomMenu({ room, me, now, joinUrl, monitorUrl, onCopy, onCopyMonitor, onRemove, onLeave }) {
+function RoomMenu({
+  room,
+  me,
+  now,
+  onSetPlayOrder,
+  onSetConfiguredOrder,
+  joinUrl,
+  monitorUrl,
+  onCopy,
+  onCopyMonitor,
+  onSkip,
+  onRemoveFromRound,
+  onRemoveFromRoom,
+  onLeave,
+}) {
   const exitLabel = room.phase === 'completed' ? 'Return to lobby' : 'Leave game'
 
   return (
@@ -1514,7 +1563,22 @@ function RoomMenu({ room, me, now, joinUrl, monitorUrl, onCopy, onCopyMonitor, o
       <div className="room-menu-panel">
         <InviteCard joinUrl={joinUrl} onCopy={onCopy} />
         <MonitorCard monitorUrl={monitorUrl} onCopy={onCopyMonitor} />
-        <PlayersCard players={room.players} me={me} now={now} onRemove={onRemove} />
+        <PlayersCard
+          players={room.players}
+          me={me}
+          now={now}
+          phase={room.phase}
+          playOrder={room.playOrder}
+          canManagePlayOrder={room.canManagePlayOrder}
+          useConfiguredOrder={room.useConfiguredOrder}
+          roundUsesConfiguredOrder={room.roundUsesConfiguredOrder}
+          expectedAnswerPlayerId={room.expectedAnswerPlayerId}
+          onSetPlayOrder={onSetPlayOrder}
+          onSetConfiguredOrder={onSetConfiguredOrder}
+          onSkip={onSkip}
+          onRemoveFromRound={onRemoveFromRound}
+          onRemoveFromRoom={onRemoveFromRoom}
+        />
         <button className="button button-danger button-full" type="button" onClick={onLeave}>
           {exitLabel}
         </button>
@@ -1571,7 +1635,24 @@ function InviteCard({ joinUrl, onCopy }) {
   )
 }
 
-function PlayersCard({ players, me, now, onRemove }) {
+function PlayersCard({
+  players,
+  me,
+  now,
+  phase,
+  playOrder,
+  canManagePlayOrder,
+  useConfiguredOrder,
+  roundUsesConfiguredOrder,
+  expectedAnswerPlayerId,
+  onSetPlayOrder,
+  onSetConfiguredOrder,
+  onSkip,
+  onRemoveFromRound,
+  onRemoveFromRoom,
+}) {
+  const orderedPlayers = orderPlayers(players, playOrder)
+
   return (
     <section className="sidebar-card players-card">
       <div className="sidebar-card-heading">
@@ -1581,8 +1662,30 @@ function PlayersCard({ players, me, now, onRemove }) {
         </div>
         <span className="sidebar-icon" aria-hidden="true">◉</span>
       </div>
+      {canManagePlayOrder && (
+        <div className="play-order-controls">
+          <label className="play-order-toggle">
+            <input
+              type="checkbox"
+              checked={useConfiguredOrder}
+              onChange={(event) => onSetConfiguredOrder(event.target.checked)}
+            />
+            <span>Use configured play order</span>
+          </label>
+          <p className="helper-text">
+            {useConfiguredOrder
+              ? 'Players take turns in the order below.'
+              : 'Any player can claim an available turn.'}
+          </p>
+        </div>
+      )}
+      {phase === 'revealing' && roundUsesConfiguredOrder && expectedAnswerPlayerId && (
+        <p className="helper-text" aria-live="polite">
+          Next to answer: {players.find((player) => player.id === expectedAnswerPlayerId)?.nickname ?? 'a player'}
+        </p>
+      )}
       <ul className="player-list">
-        {players.map((player, index) => {
+        {orderedPlayers.map((player, index) => {
           const timedOut = !player.connected
             && player.disconnectedAt
             && now - player.disconnectedAt >= RECONNECT_GRACE_MS
@@ -1595,17 +1698,59 @@ function PlayersCard({ players, me, now, onRemove }) {
                   {!player.inRound
                     ? 'Sitting out this round'
                     : !player.connected
-                      ? timedOut ? 'Needs room decision' : 'Reconnecting'
+                      ? timedOut ? 'Disconnected' : 'Reconnecting'
                       : player.submitted ? 'Card submitted' : 'In the room'}
                 </span>
+                {canManagePlayOrder && (
+                  <span className="play-order-actions">
+                    <button
+                      className="button button-small button-outline remove-player-button"
+                      type="button"
+                      aria-label={`Move ${player.nickname} up`}
+                      disabled={index === 0}
+                      onClick={() => onSetPlayOrder(movePlayer(orderedPlayers, index, -1))}
+                    >
+                      Up
+                    </button>
+                    <button
+                      className="button button-small button-outline remove-player-button"
+                      type="button"
+                      aria-label={`Move ${player.nickname} down`}
+                      disabled={index === orderedPlayers.length - 1}
+                      onClick={() => onSetPlayOrder(movePlayer(orderedPlayers, index, 1))}
+                    >
+                      Down
+                    </button>
+                  </span>
+                )}
                 {timedOut && (
-                  <button
-                    className="button button-small button-outline remove-player-button"
-                    type="button"
-                    onClick={() => onRemove(player.id)}
-                  >
-                    Remove
-                  </button>
+                  <span className="disconnect-actions">
+                    {player.canSkip && (
+                      <button
+                        className="button button-small button-outline remove-player-button"
+                        type="button"
+                        onClick={() => onSkip(player.id)}
+                      >
+                        {player.deferred ? 'Skip again' : 'Skip turn'}
+                      </button>
+                    )}
+                    {player.inRound && ['submitting', 'revealing', 'paused'].includes(phase) && (
+                      <button
+                        className="button button-small button-outline remove-player-button"
+                        type="button"
+                        onClick={() => onRemoveFromRound(player.id)}
+                      >
+                        Remove from round
+                      </button>
+                    )}
+                    <button
+                      className="button button-small button-outline remove-player-button"
+                      type="button"
+                      onClick={() => onRemoveFromRoom(player.id)}
+                    >
+                      Remove from room
+                    </button>
+                  </span>
                 )}
               </span>
             </li>
@@ -1614,6 +1759,23 @@ function PlayersCard({ players, me, now, onRemove }) {
       </ul>
     </section>
   )
+}
+
+function orderPlayers(players, playOrder = []) {
+  const playerById = new Map(players.map((player) => [player.id, player]))
+  const ordered = playOrder.map((playerId) => playerById.get(playerId)).filter(Boolean)
+  const orderedIds = new Set(ordered.map((player) => player.id))
+  return [...ordered, ...players.filter((player) => !orderedIds.has(player.id))]
+}
+
+function movePlayer(players, index, offset) {
+  const destination = index + offset
+  if (destination < 0 || destination >= players.length) {
+    return players.map((player) => player.id)
+  }
+  const nextPlayers = [...players]
+  ;[nextPlayers[index], nextPlayers[destination]] = [nextPlayers[destination], nextPlayers[index]]
+  return nextPlayers.map((player) => player.id)
 }
 
 function getRouteFromPath() {

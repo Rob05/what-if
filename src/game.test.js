@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   addPlayer,
   beginNextRound,
+  canPlayerAnswer,
+  canSkipDisconnectedPlayer,
   canShuffle,
   closeRoom,
   createRoom,
@@ -14,8 +16,13 @@ import {
   pairRevealsBySequence,
   removePlayer,
   removeExpiredDisconnectedPlayer,
+  removeExpiredDisconnectedPlayerFromRound,
+  restoreRemovedPlayer,
   reveal,
   resumeRound,
+  setPlayOrder,
+  setUseConfiguredOrder,
+  skipDisconnectedPlayer,
   startRound,
   submitCard,
   SHUFFLE_FALLBACK_MS,
@@ -85,6 +92,62 @@ describe('room setup', () => {
 
     expect(room.phase).toBe('submitting')
     expect(room.roundNumber).toBe(1)
+  })
+
+  it('uses the configured order for the starter and successive Answer turns', () => {
+    const { room, players } = createPlayers(3)
+    const playOrder = [players[1].id, players[0].id, players[2].id]
+    setPlayOrder(room, playOrder)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+
+    expect(room.roundPlayerIds).toEqual(playOrder)
+    expect(() => setPlayOrder(room, [...playOrder].reverse()))
+      .toThrow('Play order can only be changed before cards are shuffled.')
+    expect(() => reveal(room, players[0].id, 'go')).toThrow('It is not your turn to start the round.')
+    reveal(room, players[1].id, 'go')
+    expect(canPlayerAnswer(room, players[2].id)).toBe(false)
+    expect(canPlayerAnswer(room, players[0].id)).toBe(true)
+    expect(() => reveal(room, players[2].id, 'answer')).toThrow(
+      'Wait until the other available players have answered.',
+    )
+
+    reveal(room, players[0].id, 'answer')
+    reveal(room, players[0].id, 'question')
+    expect(canPlayerAnswer(room, players[2].id)).toBe(true)
+  })
+
+  it('keeps claim-anytime turns available when configured order is disabled', () => {
+    const { room, players } = createPlayers(3)
+    setPlayOrder(room, [players[2].id, players[0].id, players[1].id])
+    setUseConfiguredOrder(room, false)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+
+    expect(room.roundUsesConfiguredOrder).toBe(false)
+    expect(() => reveal(room, players[0].id, 'go')).not.toThrow()
+    expect(canPlayerAnswer(room, players[2].id)).toBe(true)
+  })
+
+  it('waits at a disconnected scheduled turn until that player is removed', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+    reveal(room, players[0].id, 'go')
+    room.players[1].connected = false
+    room.players[1].disconnectedAt = 1_000
+
+    expect(canPlayerAnswer(room, players[1].id)).toBe(true)
+    expect(canPlayerAnswer(room, players[2].id)).toBe(false)
+    expect(canSkipDisconnectedPlayer(room, players[1].id, 32_000)).toBe(false)
+    expect(() => skipDisconnectedPlayer(room, players[1].id, 32_000))
+      .toThrow('Wait for the scheduled player to reconnect or remove them from the round.')
+
+    removeExpiredDisconnectedPlayerFromRound(room, players[1].id, 32_000)
+    expect(canPlayerAnswer(room, players[2].id)).toBe(true)
   })
 
   it('allows players to join submissions until cards are shuffled', () => {
@@ -234,6 +297,7 @@ describe('card distribution and reveal sequence', () => {
 
   it('allows one player at a time to answer, reveal their question, and reveal the starter answer', () => {
     const { room, players } = createPlayers(3)
+    setUseConfiguredOrder(room, false)
     startRound(room)
     submitForEveryone(room, players)
     distributeCards(room, () => 0.4)
@@ -383,7 +447,7 @@ describe('card distribution and reveal sequence', () => {
     expect(room.phase).toBe('completed')
   })
 
-  it('pauses after a reconnect timeout and resumes after removal without readiness checks', () => {
+  it('keeps a round active when a timed-out player is removed from the room', () => {
     const { room, players } = createPlayers(2)
     startRound(room)
     submitForEveryone(room, players)
@@ -391,13 +455,28 @@ describe('card distribution and reveal sequence', () => {
     reveal(room, players[0].id, 'go')
     room.players[1].connected = false
     room.players[1].disconnectedAt = 1000
-    pauseRound(room, 31_000)
 
     removeExpiredDisconnectedPlayer(room, players[1].id, 31_000)
-    resumeRound(room)
 
     expect(room.phase).toBe('revealing')
     expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'answer' })
+    expect(room.players[1].rejoinable).toBe(true)
+  })
+
+  it('cancels submissions when fewer than two round players remain', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    room.players[0].connected = false
+    room.players[0].disconnectedAt = 1_000
+    removeExpiredDisconnectedPlayerFromRound(room, players[0].id, 31_000)
+
+    room.players[1].connected = false
+    room.players[1].disconnectedAt = 1_000
+    removeExpiredDisconnectedPlayer(room, players[1].id, 31_000)
+
+    expect(room.phase).toBe('lobby')
+    expect(room.roundNumber).toBe(0)
+    expect(room.players.filter((player) => !player.removed)).toHaveLength(2)
   })
 
   it('requires remaining players to reconnect before resuming', () => {
@@ -420,5 +499,120 @@ describe('card distribution and reveal sequence', () => {
 
     expect(() => removeExpiredDisconnectedPlayer(room, players[1].id, 30_999))
       .toThrow('Wait until the 30-second reconnect window has passed.')
+  })
+
+  it('defers an unavailable player until the other players have answered', () => {
+    const { room, players } = createPlayers(3)
+    setUseConfiguredOrder(room, false)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+    reveal(room, players[0].id, 'go')
+    room.players[1].connected = false
+    room.players[1].disconnectedAt = 1000
+
+    skipDisconnectedPlayer(room, players[1].id, 31_000)
+
+    expect(canPlayerAnswer(room, players[1].id)).toBe(false)
+    expect(canPlayerAnswer(room, players[2].id)).toBe(true)
+    expect(() => reveal(room, players[1].id, 'answer'))
+      .toThrow('Wait until the other available players have answered.')
+
+    reveal(room, players[2].id, 'answer')
+    reveal(room, players[2].id, 'question')
+
+    expect(canPlayerAnswer(room, players[1].id)).toBe(true)
+    room.players[1].connected = true
+    room.players[1].disconnectedAt = null
+    reveal(room, players[1].id, 'answer')
+    reveal(room, players[1].id, 'question')
+    reveal(room, players[0].id, 'answer')
+
+    expect(room.phase).toBe('completed')
+    expect(room.reveals.filter((item) => item.playerId === players[1].id))
+      .toHaveLength(2)
+  })
+
+  it('allows a deferred player to be skipped again and finish without their turn', () => {
+    const { room, players } = createPlayers(3)
+    setUseConfiguredOrder(room, false)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+    reveal(room, players[0].id, 'go')
+    room.players[1].connected = false
+    room.players[1].disconnectedAt = 1000
+    skipDisconnectedPlayer(room, players[1].id, 31_000)
+    reveal(room, players[2].id, 'answer')
+    reveal(room, players[2].id, 'question')
+
+    skipDisconnectedPlayer(room, players[1].id, 32_000)
+
+    expect(room.nextReveal).toEqual({ playerId: players[0].id, type: 'answer' })
+    reveal(room, players[0].id, 'answer')
+
+    expect(room.phase).toBe('completed')
+    expect(room.reveals.some((item) => item.playerId === players[1].id)).toBe(false)
+  })
+
+  it('allows the disconnected starter final Answer to be skipped twice', () => {
+    const { room, players } = createPlayers(2)
+    setUseConfiguredOrder(room, false)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+    reveal(room, players[0].id, 'go')
+    reveal(room, players[1].id, 'answer')
+    reveal(room, players[1].id, 'question')
+    room.players[0].connected = false
+    room.players[0].disconnectedAt = 1000
+
+    skipDisconnectedPlayer(room, players[0].id, 31_000)
+    expect(room.phase).toBe('revealing')
+    expect(room.deferredPlayerIds).toContain(players[0].id)
+
+    skipDisconnectedPlayer(room, players[0].id, 32_000)
+
+    expect(room.phase).toBe('completed')
+    expect(room.reveals.at(-1).type).toBe('question')
+  })
+
+  it('removes a disconnected player from the round while keeping their card in play for its recipient', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    submitForEveryone(room, players)
+    distributeCards(room, () => 0.4)
+    const departingPlayer = players[1]
+    const theirSubmittedCard = room.cards.find((card) => card.authorId === departingPlayer.id)
+    const recipientId = Object.entries(room.assignments)
+      .find(([, cardId]) => cardId === theirSubmittedCard.id)[0]
+    room.players[1].connected = false
+    room.players[1].disconnectedAt = 1000
+
+    removeExpiredDisconnectedPlayerFromRound(room, departingPlayer.id, 31_000)
+
+    expect(room.players[1].removed).toBe(false)
+    expect(room.assignments[departingPlayer.id]).toBeUndefined()
+    expect(room.cards).toContainEqual(theirSubmittedCard)
+    expect(room.assignments[recipientId]).toBe(theirSubmittedCard.id)
+  })
+
+  it('restores a removed player before Shuffle so they can submit under the same nickname', () => {
+    const { room, players } = createPlayers(3)
+    startRound(room)
+    submitForEveryone(room, players)
+    room.players[1].connected = false
+    room.players[1].disconnectedAt = 1000
+    removeExpiredDisconnectedPlayer(room, players[1].id, 31_000)
+
+    restoreRemovedPlayer(room, players[1].id)
+
+    expect(room.players[1]).toMatchObject({
+      removed: false,
+      nickname: players[1].nickname,
+    })
+    expect(room.roundPlayerIds).toContain(players[1].id)
+    submitCard(room, players[1].id, 'What if they came back?', 'They would play.')
+    expect(room.cards.some((card) => card.authorId === players[1].id)).toBe(true)
   })
 })

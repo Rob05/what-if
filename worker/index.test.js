@@ -222,6 +222,133 @@ describe('active room directory', () => {
     expect((await response.json()).state.isPrivate).toBe(false)
   })
 
+  it('lets the creator manage play order and temporarily hands over control after disconnect', async () => {
+    const directory = new RoomDirectory(createContext())
+    const ctx = createContext()
+    const room = new Room(ctx, {
+      ROOM_DIRECTORY: createDirectoryBinding(directory),
+    })
+    const initialized = await room.fetch(new Request('https://room.internal/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        roomId: '00000000-0000-0000-0000-000000000020',
+        roomName: 'Order Room',
+        nickname: 'Creator',
+      }),
+    }))
+    const { player: creator } = await initialized.json()
+    const joined = await room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'join', nickname: 'Guest Player' }),
+    }))
+    const { player: guest } = await joined.json()
+    const lateJoin = await room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'join', nickname: 'Late Player' }),
+    }))
+    const { player: latePlayer } = await lateJoin.json()
+    for (const player of room.room.players) {
+      player.connected = true
+      player.disconnectedAt = null
+    }
+
+    const act = (player, action, fields = {}) => room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ...player, ...fields }),
+    }))
+    const stateFor = async (player) => {
+      const response = await room.fetch(new Request(
+        `https://room.internal/state?playerId=${player.playerId}&token=${player.token}`,
+      ))
+      return (await response.json()).state
+    }
+
+    const initialState = await stateFor(creator)
+    expect(initialState.useConfiguredOrder).toBe(true)
+    expect(initialState.playOrder).toEqual([creator.playerId, guest.playerId, latePlayer.playerId])
+    expect(initialState.canManagePlayOrder).toBe(true)
+    expect((await stateFor(guest)).canManagePlayOrder).toBe(false)
+
+    const unauthorized = await act(guest, 'set-play-order', {
+      playerIds: [guest.playerId, creator.playerId, latePlayer.playerId],
+    })
+    expect(unauthorized.status).toBe(403)
+
+    const reorder = await act(creator, 'set-play-order', {
+      playerIds: [guest.playerId, creator.playerId, latePlayer.playerId],
+    })
+    expect(reorder.status).toBe(200)
+    expect((await stateFor(creator)).playOrder).toEqual([
+      guest.playerId,
+      creator.playerId,
+      latePlayer.playerId,
+    ])
+    expect((await act(creator, 'set-play-order-mode', { enabled: false })).status).toBe(200)
+    expect((await stateFor(creator)).useConfiguredOrder).toBe(false)
+    expect((await act(creator, 'set-play-order-mode', { enabled: true })).status).toBe(200)
+
+    const creatorRecord = room.room.players.find((player) => player.id === creator.playerId)
+    creatorRecord.connected = false
+    creatorRecord.disconnectedAt = Date.now() - 31_000
+    await room.alarm()
+    expect((await stateFor(guest)).canManagePlayOrder).toBe(true)
+    expect((await stateFor(guest)).orderControllerId).toBe(guest.playerId)
+
+    await room.mutate((nextRoom) => {
+      const reconnectedCreator = nextRoom.players.find((player) => player.id === creator.playerId)
+      reconnectedCreator.connected = true
+      reconnectedCreator.disconnectedAt = null
+    })
+    expect((await stateFor(creator)).canManagePlayOrder).toBe(true)
+    expect((await stateFor(guest)).canManagePlayOrder).toBe(false)
+
+    const leave = await act(creator, 'leave')
+    expect(leave.status).toBe(200)
+    expect((await stateFor(guest)).canManagePlayOrder).toBe(true)
+  })
+
+  it('migrates legacy active rooms without changing their claim-anytime turn behavior', async () => {
+    const ctx = createContext()
+    const players = [
+      { id: 'creator-id', nickname: 'Creator', token: 'creator-token', connected: true, removed: false },
+      { id: 'guest-id', nickname: 'Guest Player', token: 'guest-token', connected: true, removed: false },
+    ]
+    ctx.storage.values.set('room', {
+      id: '00000000-0000-0000-0000-000000000021',
+      phase: 'revealing',
+      roundNumber: 1,
+      players,
+      cards: [],
+      assignments: {},
+      starterId: null,
+      nextReveal: null,
+      reveals: [],
+      answerReveals: [],
+      currentAnswer: null,
+      answeredPlayerIds: [],
+      deferredPlayerIds: [],
+    })
+    const room = new Room(ctx, {
+      ROOM_DIRECTORY: createDirectoryBinding(new RoomDirectory(createContext())),
+    })
+    await room.ready
+
+    const response = await room.fetch(new Request(
+      'https://room.internal/state?playerId=guest-id&token=guest-token',
+    ))
+    const { state } = await response.json()
+
+    expect(state.playOrder).toEqual(['creator-id', 'guest-id'])
+    expect(state.creatorId).toBe('creator-id')
+    expect(state.roundUsesConfiguredOrder).toBe(false)
+    expect(state.inRound).toBe(true)
+    expect(state.canGo).toBe(true)
+  })
+
   it('creates a named room and automatically joins its creator', async () => {
     const directory = new RoomDirectory(createContext())
     const env = {
@@ -300,6 +427,7 @@ describe('active room directory', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action, ...player, ...fields }),
     }))
+    room.room.useConfiguredOrder = false
     await act(guest, 'start-round')
     await act(host, 'submit', {
       question: 'What if the clouds were made of popcorn?',
@@ -567,6 +695,92 @@ describe('active room directory', () => {
         expect.objectContaining({ id: newPlayer.playerId, submitted: false }),
       ]),
       history: [expect.objectContaining({ roundNumber: 1 })],
+    })
+  })
+
+  it('does not pause for a disconnected player and defers their Answer turn', async () => {
+    const directory = new RoomDirectory(createContext())
+    const room = new Room(createContext(), {
+      ROOM_DIRECTORY: createDirectoryBinding(directory),
+    })
+    const initialized = await room.fetch(new Request('https://room.internal/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        roomId: '00000000-0000-0000-0000-000000000011',
+        roomName: 'Keep Playing',
+        nickname: 'Host Player',
+      }),
+    }))
+    const { player: host } = await initialized.json()
+    const act = (player, action, fields = {}) => room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ...player, ...fields }),
+    }))
+    const join = async (nickname) => {
+      const response = await room.fetch(new Request('https://room.internal/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'join', nickname }),
+      }))
+      return (await response.json()).player
+    }
+    const guest = await join('Guest Player')
+    const third = await join('Third Player')
+    for (const player of room.room.players) {
+      player.connected = true
+      player.disconnectedAt = null
+    }
+
+    room.room.useConfiguredOrder = false
+    await act(host, 'start-round')
+    for (const [player, name] of [
+      [host, 'host'],
+      [guest, 'guest'],
+      [third, 'third'],
+    ]) {
+      await act(player, 'submit', {
+        question: `What if ${name} could fly?`,
+        answer: `${name} would build a lighthouse.`,
+      })
+    }
+    await act(host, 'shuffle-cards')
+    await act(host, 'reveal', { type: 'go' })
+    const guestRecord = room.room.players.find((player) => player.id === guest.playerId)
+    guestRecord.connected = false
+    guestRecord.disconnectedAt = Date.now() - 31_000
+
+    await room.alarm()
+    expect(room.room.phase).toBe('revealing')
+
+    const skipped = await act(host, 'skip-player', { targetPlayerId: guest.playerId })
+    expect(skipped.status).toBe(200)
+    expect((await skipped.json()).state.players).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: guest.playerId,
+        deferred: true,
+        canSkip: false,
+      }),
+    ]))
+    const thirdState = await room.fetch(new Request(
+      `https://room.internal/state?playerId=${third.playerId}&token=${third.token}`,
+    ))
+    expect((await thirdState.json()).state.canAnswer).toBe(true)
+
+    await act(third, 'reveal', { type: 'answer' })
+    await act(third, 'reveal', { type: 'question' })
+    await act(host, 'skip-player', { targetPlayerId: guest.playerId })
+    const hostRecord = room.room.players.find((player) => player.id === host.playerId)
+    hostRecord.connected = false
+    hostRecord.disconnectedAt = Date.now() - 31_000
+    await act(third, 'skip-player', { targetPlayerId: host.playerId })
+    await act(third, 'skip-player', { targetPlayerId: host.playerId })
+
+    expect(room.room.phase).toBe('completed')
+    expect(room.monitorView(room.room).finalPair).toMatchObject({
+      question: { playerNickname: 'Third Player' },
+      answer: null,
     })
   })
 

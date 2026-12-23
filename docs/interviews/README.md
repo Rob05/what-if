@@ -2,6 +2,14 @@
 
 Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-topic-slug.md`, using the interview's local date. Add each new entry to the top of this index with its date, topic, outcome, and a link. Do not combine multiple interviews into one long file. If an older interview's date is unknown, keep it clearly marked as undated rather than estimating.
 
+## 2026-12-23
+
+- [Configurable play order](2026-12-23-configurable-play-order.md) — Let the room creator configure a persistent default turn order, with a switch to retain claim-anytime play.
+
+## 2026-12-21
+
+- [Mobile disconnect handling](2026-12-21-mobile-disconnect-handling.md) — Keep rounds moving when a phone disconnects, with turn deferral, reconnect, and removal choices.
+
 ## 2026-12-12
 
 - [Monitor stable display](2026-12-12-monitor-stable-display.md) — Place a persistent Question/Answer card below the monitor status and keep status updates in a dedicated bar.

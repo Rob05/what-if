@@ -1017,6 +1017,34 @@ p {
   list-style: none;
 }
 
+.play-order-controls {
+  margin-top: 14px;
+}
+
+.play-order-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.play-order-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--violet);
+}
+
+.play-order-controls .helper-text {
+  margin-top: 5px;
+}
+
+.play-order-actions {
+  display: flex;
+  gap: 5px;
+}
+
 .player-row {
   display: flex;
   align-items: center;
@@ -1063,9 +1091,14 @@ p {
 
 .remove-player-button {
   min-height: 28px;
-  margin-left: auto;
   padding: 0 7px;
   font-size: 10px;
+}
+
+.disconnect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .join-screen {

@@ -49,6 +49,10 @@ export function createRoom(roomId, now = Date.now(), roomName = null) {
     history: [],
     gameEnded: false,
     players: [],
+    creatorId: null,
+    playOrder: [],
+    useConfiguredOrder: true,
+    roundUsesConfiguredOrder: null,
     roundPlayerIds: [],
     cards: [],
     assignments: {},
@@ -58,6 +62,7 @@ export function createRoom(roomId, now = Date.now(), roomName = null) {
     answerReveals: [],
     currentAnswer: null,
     answeredPlayerIds: [],
+    deferredPlayerIds: [],
     pausedAt: null,
     submittingStartedAt: null,
   }
@@ -71,6 +76,10 @@ export function addPlayer(room, { id, nickname, token, now = Date.now() }) {
   const cleanNickname = normalizeNickname(nickname)
   if (activePlayers(room).some(
     (player) => player.nickname.toLocaleLowerCase() === cleanNickname.toLocaleLowerCase(),
+  ) || room.players.some(
+    (player) => player.removed
+      && player.rejoinable
+      && player.nickname.toLocaleLowerCase() === cleanNickname.toLocaleLowerCase(),
   )) {
     throw new Error('That nickname is already in this room.')
   }
@@ -83,7 +92,13 @@ export function addPlayer(room, { id, nickname, token, now = Date.now() }) {
     connectionId: null,
     disconnectedAt: now,
     removed: false,
+    rejoinable: false,
   })
+  room.creatorId ??= id
+  room.playOrder ??= []
+  if (!room.playOrder.includes(id)) {
+    room.playOrder.push(id)
+  }
   if (room.phase === 'submitting') {
     room.roundPlayerIds ??= activePlayers(room).map((player) => player.id)
     if (!room.roundPlayerIds.includes(id)) {
@@ -97,6 +112,95 @@ export function activePlayers(room) {
   return room.players.filter((player) => !player.removed)
 }
 
+export function orderedActivePlayers(room) {
+  const active = new Map(activePlayers(room).map((player) => [player.id, player]))
+  const order = []
+  for (const playerId of room.playOrder ?? []) {
+    const player = active.get(playerId)
+    if (player) {
+      order.push(player)
+      active.delete(playerId)
+    }
+  }
+  order.push(...active.values())
+  return order
+}
+
+export function orderControllerId(room, now = Date.now()) {
+  const ordered = orderedActivePlayers(room)
+  const creator = room.players.find((player) => player.id === room.creatorId)
+  if (creator && (!creator.removed || creator.rejoinable)) {
+    const reconnectGraceExpired = creator.removed
+      || Boolean(creator.disconnectedAt
+        && now - creator.disconnectedAt >= RECONNECT_GRACE_MS)
+    if (!reconnectGraceExpired) {
+      return creator.id
+    }
+    return ordered.find((player) => player.id !== creator.id && player.connected)?.id ?? null
+  }
+  return ordered.find((player) => player.connected)?.id ?? null
+}
+
+export function canManagePlayOrder(room, playerId, now = Date.now()) {
+  return ['lobby', 'completed', 'submitting'].includes(room.phase)
+    && orderControllerId(room, now) === playerId
+}
+
+export function setPlayOrder(room, playerIds) {
+  if (!['lobby', 'completed', 'submitting'].includes(room.phase)) {
+    throw new Error('Play order can only be changed before cards are shuffled.')
+  }
+  if (!Array.isArray(playerIds)) {
+    throw new Error('Choose a valid player order.')
+  }
+
+  const activeIds = activePlayers(room).map((player) => player.id)
+  if (playerIds.length !== activeIds.length
+    || new Set(playerIds).size !== playerIds.length
+    || playerIds.some((playerId) => !activeIds.includes(playerId))) {
+    throw new Error('The play order must include every active player exactly once.')
+  }
+
+  const activeIdSet = new Set(activeIds)
+  const removedIds = (room.playOrder ?? []).filter((playerId) => !activeIdSet.has(playerId))
+  room.playOrder = [...playerIds, ...removedIds]
+
+  if (room.phase === 'submitting') {
+    const roundIds = new Set(
+      room.roundPlayerIds ?? activeIds,
+    )
+    room.roundPlayerIds = playerIds.filter((playerId) => roundIds.has(playerId))
+  }
+}
+
+export function setUseConfiguredOrder(room, enabled) {
+  if (!['lobby', 'completed', 'submitting'].includes(room.phase)) {
+    throw new Error('Turn order can only be changed before cards are shuffled.')
+  }
+  if (typeof enabled !== 'boolean') {
+    throw new Error('Choose whether to use the configured play order.')
+  }
+  room.useConfiguredOrder = enabled
+}
+
+export function usesConfiguredOrder(room) {
+  return room.roundUsesConfiguredOrder ?? room.useConfiguredOrder ?? false
+}
+
+export function expectedAnswerPlayerId(room) {
+  if (!usesConfiguredOrder(room)
+    || room.phase !== 'revealing'
+    || !room.starterId
+    || room.nextReveal
+    || room.currentAnswer) {
+    return null
+  }
+  return roundPlayers(room).find(
+    (player) => player.id !== room.starterId
+      && !room.answeredPlayerIds.includes(player.id),
+  )?.id ?? null
+}
+
 export function startRound(room) {
   if (room.phase !== 'lobby') {
     throw new Error('A round is already in progress.')
@@ -106,7 +210,7 @@ export function startRound(room) {
   }
 
   room.phase = 'submitting'
-  room.roundPlayerIds = activePlayers(room).map((player) => player.id)
+  room.roundPlayerIds = orderedActivePlayers(room).map((player) => player.id)
   room.submittingStartedAt = Date.now()
   room.gameEnded = false
   room.roundNumber += 1
@@ -118,6 +222,8 @@ export function startRound(room) {
   room.answerReveals = []
   room.currentAnswer = null
   room.answeredPlayerIds = []
+  room.deferredPlayerIds = []
+  room.roundUsesConfiguredOrder = room.useConfiguredOrder ?? true
   room.pausedAt = null
 }
 
@@ -154,7 +260,7 @@ export function closeRoom(room) {
 }
 
 export function submitCard(room, playerId, question, answer) {
-  const player = requireActivePlayer(room, playerId)
+  const player = requireRoundPlayer(room, playerId)
   if (room.phase !== 'submitting') {
     throw new Error('Cards are not being collected right now.')
   }
@@ -208,11 +314,13 @@ export function distributeCards(room, random = Math.random, now = Date.now()) {
   }
 
   const cardsByAuthor = new Map(room.cards.map((card) => [card.authorId, card]))
-  const shuffled = roundPlayers(room).filter((player) => cardsByAuthor.has(player.id))
-  if (shuffled.length < MIN_PLAYERS) {
+  const participants = roundPlayers(room).filter((player) => cardsByAuthor.has(player.id))
+  if (participants.length < MIN_PLAYERS) {
     throw new Error(`At least ${MIN_PLAYERS} players must submit a card before shuffling.`)
   }
-  room.roundPlayerIds = shuffled.map((player) => player.id)
+  room.roundUsesConfiguredOrder = room.useConfiguredOrder ?? true
+  room.roundPlayerIds = participants.map((player) => player.id)
+  const shuffled = [...participants]
 
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
     const swapIndex = Math.min(index, Math.floor(random() * (index + 1)))
@@ -245,6 +353,9 @@ export function reveal(room, playerId, type) {
     if (room.starterId) {
       throw new Error('A player has already chosen to go first.')
     }
+    if (usesConfiguredOrder(room) && roundPlayers(room)[0]?.id !== playerId) {
+      throw new Error('It is not your turn to start the round.')
+    }
     room.starterId = playerId
     room.reveals.push(createReveal(room, playerId, 'question'))
     return
@@ -276,6 +387,9 @@ export function reveal(room, playerId, type) {
     }
     if (room.nextReveal || room.currentAnswer) {
       throw new Error('Wait until the current player advances before choosing Answer.')
+    }
+    if (!canPlayerAnswer(room, playerId)) {
+      throw new Error('Wait until the other available players have answered.')
     }
     room.currentAnswer = createReveal(room, playerId, 'answer')
     room.nextReveal = { playerId, type: 'question' }
@@ -318,59 +432,114 @@ export function resumeRound(room) {
 
 export function removePlayer(room, playerId) {
   const player = requireActivePlayer(room, playerId)
-  if (['submitting', 'revealing', 'paused'].includes(room.phase)) {
-    room.roundPlayerIds ??= activePlayers(room).map((item) => item.id)
-  }
+  removePlayerFromRoundState(room, playerId)
   player.removed = true
   player.connected = false
   player.connectionId = null
   player.disconnectedAt = null
-  room.roundPlayerIds = (room.roundPlayerIds ?? []).filter((id) => id !== playerId)
+  player.rejoinable = false
 
   if (room.phase === 'submitting') {
-    room.cards = room.cards.filter((card) => card.authorId !== playerId)
-    if (activePlayers(room).length < MIN_PLAYERS) {
-      room.phase = 'lobby'
-      room.roundNumber = Math.max(0, room.roundNumber - 1)
-      room.cards = []
-      room.roundPlayerIds = []
-      room.submittingStartedAt = null
-    }
-  }
-  if (['revealing', 'paused'].includes(room.phase) && room.assignments[playerId]) {
-    delete room.assignments[playerId]
-    if (room.starterId === playerId) {
-      room.currentAnswer = null
-      room.nextReveal = null
-      if (room.reveals.length) {
-        completeRound(room)
-      } else {
-        room.starterId = null
-      }
-    } else if (room.nextReveal?.playerId === playerId) {
-      if (room.nextReveal.type === 'question') {
-        room.currentAnswer = null
-        room.nextReveal = null
-      } else {
-        room.nextReveal = null
-      }
-    }
-    room.answeredPlayerIds = room.answeredPlayerIds.filter((id) => id !== playerId)
-    if (['revealing', 'paused'].includes(room.phase) && room.starterId && !room.nextReveal) {
-      offerNextAnswerOrStarterAnswer(room)
+    if (roundPlayers(room).length < MIN_PLAYERS) {
+      cancelRound(room)
     }
   }
 }
 
 export function removeExpiredDisconnectedPlayer(room, playerId, now = Date.now()) {
-  const player = requireActivePlayer(room, playerId)
-  if (player.connected || !player.disconnectedAt) {
-    throw new Error('That player is not disconnected.')
-  }
-  if (now - player.disconnectedAt < RECONNECT_GRACE_MS) {
-    throw new Error('Wait until the 30-second reconnect window has passed.')
-  }
+  requireExpiredDisconnectedPlayer(room, playerId, now)
   removePlayer(room, playerId)
+  room.players.find((player) => player.id === playerId).rejoinable = true
+}
+
+export function removeExpiredDisconnectedPlayerFromRound(room, playerId, now = Date.now()) {
+  requireExpiredDisconnectedPlayer(room, playerId, now)
+  removePlayerFromRound(room, playerId)
+}
+
+export function removePlayerFromRound(room, playerId) {
+  requireActivePlayer(room, playerId)
+  if (!['submitting', 'revealing', 'paused'].includes(room.phase)) {
+    throw new Error('There is no active round to leave.')
+  }
+  room.roundPlayerIds ??= activePlayers(room).map((player) => player.id)
+  if (!room.roundPlayerIds.includes(playerId)) {
+    throw new Error('That player is not taking part in this round.')
+  }
+
+  removePlayerFromRoundState(room, playerId)
+  if (room.phase === 'submitting' && roundPlayers(room).length < MIN_PLAYERS) {
+    cancelRound(room)
+  }
+}
+
+export function skipDisconnectedPlayer(room, playerId, now = Date.now()) {
+  if (usesConfiguredOrder(room)) {
+    throw new Error('Wait for the scheduled player to reconnect or remove them from the round.')
+  }
+  requireExpiredDisconnectedPlayer(room, playerId, now)
+  if (!canSkipDisconnectedPlayer(room, playerId, now)) {
+    throw new Error('That player cannot be skipped right now.')
+  }
+
+  room.deferredPlayerIds ??= []
+  if (room.deferredPlayerIds.includes(playerId)) {
+    room.deferredPlayerIds = room.deferredPlayerIds.filter((id) => id !== playerId)
+    addOnce(room.answeredPlayerIds, playerId)
+    if (playerId === room.starterId) {
+      room.currentAnswer = null
+      room.nextReveal = null
+      completeRound(room)
+      return
+    }
+  } else {
+    room.deferredPlayerIds.push(playerId)
+  }
+
+  offerNextAnswerOrStarterAnswer(room)
+}
+
+export function canSkipDisconnectedPlayer(room, playerId, now = Date.now()) {
+  const player = room.players.find((item) => item.id === playerId && !item.removed)
+  if (!player
+    || usesConfiguredOrder(room)
+    || room.phase !== 'revealing'
+    || player.connected
+    || !player.disconnectedAt
+    || now - player.disconnectedAt < RECONNECT_GRACE_MS) {
+    return false
+  }
+  if (playerId === room.starterId) {
+    return room.nextReveal?.playerId === playerId && room.nextReveal.type === 'answer'
+  }
+  return !room.nextReveal
+    && !room.currentAnswer
+    && canPlayerAnswer(room, playerId)
+}
+
+export function restoreRemovedPlayer(room, playerId) {
+  const player = room.players.find((item) => item.id === playerId)
+  if (!player?.removed || !player.rejoinable) {
+    throw new Error('This player cannot rejoin the room.')
+  }
+  if (activePlayers(room).some(
+    (active) => active.nickname.toLocaleLowerCase() === player.nickname.toLocaleLowerCase(),
+  )) {
+    throw new Error('That nickname is already in this room.')
+  }
+
+  player.removed = false
+  player.rejoinable = false
+  room.playOrder ??= []
+  if (!room.playOrder.includes(playerId)) {
+    room.playOrder.push(playerId)
+  }
+  if (room.phase === 'submitting') {
+    room.roundPlayerIds ??= activePlayers(room).map((item) => item.id)
+    if (!room.roundPlayerIds.includes(playerId)) {
+      room.roundPlayerIds.push(playerId)
+    }
+  }
 }
 
 export function roomIsExpired(room) {
@@ -386,10 +555,9 @@ export function requireActivePlayer(room, playerId) {
 }
 
 export function roundPlayers(room) {
-  const roundPlayerIds = new Set(
-    room.roundPlayerIds ?? activePlayers(room).map((player) => player.id),
-  )
-  return activePlayers(room).filter((player) => roundPlayerIds.has(player.id))
+  const active = new Map(activePlayers(room).map((player) => [player.id, player]))
+  const roundPlayerIds = room.roundPlayerIds ?? [...active.keys()]
+  return roundPlayerIds.map((playerId) => active.get(playerId)).filter(Boolean)
 }
 
 export function requireRoundPlayer(room, playerId) {
@@ -422,16 +590,102 @@ function createReveal(room, playerId, type) {
 }
 
 function offerNextAnswerOrStarterAnswer(room) {
-  const answered = new Set(room.answeredPlayerIds)
-  const nextAnswerer = roundPlayers(room).find(
-    (player) => player.id !== room.starterId && !answered.has(player.id),
+  const pendingAnswerers = roundPlayers(room).filter(
+    (player) => player.id !== room.starterId && !room.answeredPlayerIds.includes(player.id),
   )
-  if (nextAnswerer) {
+  if (pendingAnswerers.length) {
     return
   }
 
   room.currentAnswer = createReveal(room, room.starterId, 'answer')
   room.nextReveal = { playerId: room.starterId, type: 'answer' }
+}
+
+export function canPlayerAnswer(room, playerId) {
+  if (room.phase !== 'revealing'
+    || !room.starterId
+    || room.nextReveal
+    || room.currentAnswer
+    || playerId === room.starterId
+    || room.answeredPlayerIds.includes(playerId)
+    || !roundPlayers(room).some((player) => player.id === playerId)) {
+    return false
+  }
+
+  const pendingAnswerers = roundPlayers(room).filter(
+    (player) => player.id !== room.starterId && !room.answeredPlayerIds.includes(player.id),
+  )
+  if (usesConfiguredOrder(room)) {
+    return pendingAnswerers[0]?.id === playerId
+  }
+  const availableAnswerers = pendingAnswerers.filter(
+    (player) => !(room.deferredPlayerIds ?? []).includes(player.id),
+  )
+  return availableAnswerers.length
+    ? availableAnswerers.some((player) => player.id === playerId)
+    : pendingAnswerers.some((player) => player.id === playerId)
+}
+
+function removePlayerFromRoundState(room, playerId) {
+  if (['submitting', 'revealing', 'paused'].includes(room.phase)) {
+    room.roundPlayerIds ??= activePlayers(room).map((item) => item.id)
+  }
+  room.roundPlayerIds = (room.roundPlayerIds ?? []).filter((id) => id !== playerId)
+  room.deferredPlayerIds = (room.deferredPlayerIds ?? []).filter((id) => id !== playerId)
+
+  if (room.phase === 'submitting') {
+    room.cards = room.cards.filter((card) => card.authorId !== playerId)
+  }
+  if (['revealing', 'paused'].includes(room.phase) && room.assignments[playerId]) {
+    delete room.assignments[playerId]
+    if (room.starterId === playerId) {
+      room.currentAnswer = null
+      room.nextReveal = null
+      if (room.reveals.length) {
+        completeRound(room)
+      } else {
+        room.starterId = null
+      }
+    } else if (room.nextReveal?.playerId === playerId) {
+      if (room.nextReveal.type === 'question') {
+        room.currentAnswer = null
+        room.nextReveal = null
+      } else {
+        room.nextReveal = null
+      }
+    }
+    room.answeredPlayerIds = room.answeredPlayerIds.filter((id) => id !== playerId)
+    if (['revealing', 'paused'].includes(room.phase) && room.starterId && !room.nextReveal) {
+      offerNextAnswerOrStarterAnswer(room)
+    }
+  }
+}
+
+function requireExpiredDisconnectedPlayer(room, playerId, now) {
+  const player = requireActivePlayer(room, playerId)
+  if (player.connected || !player.disconnectedAt) {
+    throw new Error('That player is not disconnected.')
+  }
+  if (now - player.disconnectedAt < RECONNECT_GRACE_MS) {
+    throw new Error('Wait until the 30-second reconnect window has passed.')
+  }
+}
+
+function cancelRound(room) {
+  room.phase = 'lobby'
+  room.roundNumber = Math.max(0, room.roundNumber - 1)
+  room.roundPlayerIds = []
+  room.cards = []
+  room.assignments = {}
+  room.starterId = null
+  room.nextReveal = null
+  room.reveals = []
+  room.answerReveals = []
+  room.currentAnswer = null
+  room.answeredPlayerIds = []
+  room.deferredPlayerIds = []
+  room.roundUsesConfiguredOrder = null
+  room.submittingStartedAt = null
 }
 
 function addOnce(list, value) {
@@ -479,6 +733,8 @@ function resetRound(room) {
   room.answerReveals = []
   room.currentAnswer = null
   room.answeredPlayerIds = []
+  room.deferredPlayerIds = []
+  room.roundUsesConfiguredOrder = null
   room.pausedAt = null
   room.submittingStartedAt = null
 }
