@@ -12,7 +12,9 @@ dist
 dist-ssr
 *.local
 .wrangler
-docs/interviews/
+docs/interviews/*
+!docs/interviews/2026-12-24-mobile-horizontal-scroll.md
+!docs/interviews/2026-12-24-monitor-next-player-prompt.md
 
 # Editor directories and files
 .vscode/*

@@ -53,6 +53,17 @@ describe('monitor player chips', () => {
     expect(markup).not.toContain('Active')
   })
 
+  it('names the next Answer player in a host-style prompt when the turn is assigned', () => {
+    const markup = renderMonitor({
+      phase: 'revealing',
+      currentQuestion: { playerId: 'player-1', playerNickname: 'Ada', text: 'What if it rained?' },
+      currentAnswer: null,
+      expectedAnswerPlayerId: 'player-2',
+    })
+
+    expect(markup).toContain('Lin, you&#x27;re up—let&#x27;s hear your answer to Ada&#x27;s question!')
+  })
+
   it('shows the Question player pink and the Answer player green together', () => {
     const markup = renderMonitor({
       phase: 'revealing',

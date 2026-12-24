@@ -966,6 +966,12 @@ function monitorStatus(state) {
     if (state.waitingForAnswer) {
       return `Waiting on ${state.waitingForAnswer} to reveal their answer.`
     }
+    const nextAnswerPlayer = state.expectedAnswerPlayerId
+      ? state.players.find((player) => player.id === state.expectedAnswerPlayerId)
+      : null
+    if (nextAnswerPlayer) {
+      return `${nextAnswerPlayer.nickname}, you're up—let's hear your answer to ${state.currentQuestion.playerNickname}'s question!`
+    }
     return `Waiting for someone to answer ${state.currentQuestion.playerNickname}'s question.`
   }
   if (state.phase === 'paused') {

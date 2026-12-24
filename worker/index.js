@@ -821,6 +821,7 @@ export class Room {
       currentTurnPlayerId: room.phase === 'revealing'
         ? room.nextReveal?.playerId ?? null
         : null,
+      expectedAnswerPlayerId: expectedAnswerPlayerId(room),
       allSubmitted: room.phase === 'submitting' && everyoneSubmitted(room),
       canShuffle: canShuffle(room),
       currentQuestion: currentQuestion?.type === 'question' ? visibleField(currentQuestion) : null,

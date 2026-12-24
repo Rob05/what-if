@@ -475,6 +475,8 @@ p {
 }
 
 .error-banner {
+  min-width: 0;
+  max-width: 100%;
   margin: 16px 0 0;
   padding: 12px 14px;
   border: 1px solid #f0c1b6;
@@ -482,6 +484,7 @@ p {
   background: #fff1ed;
   color: #9e321b;
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .room-shell {
@@ -1168,6 +1171,11 @@ p {
   color: var(--violet);
 }
 
+.error-screen > p {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1185,6 +1193,11 @@ p {
 }
 
 @media (max-width: 720px) {
+  input,
+  textarea {
+    font-size: 16px;
+  }
+
   .home-shell,
   .room-shell,
   .join-screen {

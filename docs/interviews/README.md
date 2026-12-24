@@ -4,6 +4,8 @@ Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-top
 
 ## 2026-12-24
 
+- [Named monitor next-player prompt](2026-12-24-monitor-next-player-prompt.md) — Address the assigned next Answer player by name with a host-style invitation on the monitor.
+- [Mobile horizontal scrolling](2026-12-24-mobile-horizontal-scroll.md) — Prevent mobile form-focus zoom and ensure error messages stay within the viewport.
 - [Personalized reveal turn headings](2026-12-24-personalized-reveal-turn-headings.md) — Explicitly identify the active player's reveal action while retaining named turn status for other players.
 - [Room menu outside dismissal](2026-12-24-room-menu-outside-dismissal.md) — Close the hamburger menu when tapping or clicking outside it while preserving interactions inside.
 - [Mobile-responsive app screens](2026-12-24-mobile-responsive-screens.md) — Prevent horizontal clipping and keep all app screens usable on phones without changing gameplay.

@@ -194,6 +194,7 @@ describe('read-only room monitor', () => {
       playerNickname: 'Host Player',
       text: expect.any(String),
     })
+    expect(questionState.expectedAnswerPlayerId).toBe(guest.playerId)
     expect(questionState.currentAnswer).toBeNull()
 
     await act(guest, 'reveal', { type: 'answer' })
