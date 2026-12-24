@@ -311,6 +311,62 @@ describe('active room directory', () => {
     expect((await stateFor(guest)).canManagePlayOrder).toBe(true)
   })
 
+  it('restricts Shuffle to the creator or current acting host', async () => {
+    const directory = new RoomDirectory(createContext())
+    const room = new Room(createContext(), {
+      ROOM_DIRECTORY: createDirectoryBinding(directory),
+    })
+    const initialized = await room.fetch(new Request('https://room.internal/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        roomId: '00000000-0000-0000-0000-000000000022',
+        roomName: 'Shuffle Room',
+        nickname: 'Creator',
+      }),
+    }))
+    const { player: creator } = await initialized.json()
+    const joined = await room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'join', nickname: 'Guest Player' }),
+    }))
+    const { player: guest } = await joined.json()
+    for (const player of room.room.players) {
+      player.connected = true
+      player.disconnectedAt = null
+    }
+    room.room.useConfiguredOrder = false
+    const act = (player, action, fields = {}) => room.fetch(new Request('https://room.internal/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ...player, ...fields }),
+    }))
+
+    await act(creator, 'start-round')
+    await act(creator, 'submit', {
+      question: 'What if clouds were green?',
+      answer: 'Then grass would be blue.',
+    })
+    await act(guest, 'submit', {
+      question: 'What if trees could sing?',
+      answer: 'Then birds would be quiet.',
+    })
+
+    const unauthorizedShuffle = await act(guest, 'shuffle-cards')
+    expect(unauthorizedShuffle.status).toBe(403)
+    expect(room.room.phase).toBe('submitting')
+
+    const creatorRecord = room.room.players.find((player) => player.id === creator.playerId)
+    creatorRecord.connected = false
+    creatorRecord.disconnectedAt = Date.now() - 31_000
+    await room.alarm()
+
+    const actingHostShuffle = await act(guest, 'shuffle-cards')
+    expect(actingHostShuffle.status).toBe(200)
+    expect((await actingHostShuffle.json()).state.phase).toBe('revealing')
+  })
+
   it('migrates legacy active rooms without changing their claim-anytime turn behavior', async () => {
     const ctx = createContext()
     const players = [
@@ -396,7 +452,7 @@ describe('active room directory', () => {
     })
   })
 
-  it('allows joining until an active player shuffles after everyone submits', async () => {
+  it('allows joining until the creator shuffles after everyone submits', async () => {
     const directory = new RoomDirectory(createContext())
     const room = new Room(createContext(), {
       ROOM_DIRECTORY: createDirectoryBinding(directory),
@@ -466,7 +522,7 @@ describe('active room directory', () => {
     ))
     expect((await polledState.json()).state.phase).toBe('submitting')
 
-    const shuffled = await act(latePlayer, 'shuffle-cards')
+    const shuffled = await act(host, 'shuffle-cards')
     const { state } = await shuffled.json()
 
     expect(state).toMatchObject({

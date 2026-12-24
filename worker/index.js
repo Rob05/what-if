@@ -466,6 +466,9 @@ export class Room {
             startRound(room)
             break
           case 'shuffle-cards':
+            if (!canManagePlayOrder(room, actor.id)) {
+              throw new HttpError('Only the current room host can shuffle the cards.', 403)
+            }
             distributeCards(room)
             break
           case 'begin-next-round':

@@ -1077,10 +1077,11 @@ function LobbyPanel({ room, onStart, onDelete, canStart }) {
   )
 }
 
-function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
+export function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const canShuffleCards = room.canShuffle && room.canManagePlayOrder
 
   if (!room.inRound) {
     return (
@@ -1103,16 +1104,20 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
           <h2>Your card is in the basket.</h2>
           <p className="stage-copy">
             {room.allSubmitted
-              ? 'Everyone has submitted. Any player can shuffle the cards to begin the reveal.'
+              ? room.canManagePlayOrder
+                ? 'Everyone has submitted. Shuffle the cards to begin the reveal.'
+                : `Everyone has submitted. Waiting for ${nicknameFor(room, room.orderControllerId)} to shuffle the cards.`
               : room.canShuffle
-                ? 'The two-minute wait has passed. Shuffle now to begin with submitted cards; anyone who submits before you shuffle will still join.'
+                ? room.canManagePlayOrder
+                  ? 'The two-minute wait has passed. Shuffle now to begin with submitted cards; anyone who submits before you shuffle will still join.'
+                  : `Shuffle is available. Waiting for ${nicknameFor(room, room.orderControllerId)} to shuffle; players who submit before then can still join.`
               : 'Your Question and Answer are hidden from the room until they are revealed.'}
           </p>
           <div className="waiting-row">
             <span className="waiting-spinner" aria-hidden="true" />
             <span>{room.players.filter((player) => player.submitted).length} of {room.players.length} cards submitted</span>
           </div>
-          {room.canShuffle && (
+          {canShuffleCards && (
             <div className="stage-action-row">
               <button className="button button-primary" type="button" onClick={onShuffle}>
                 Shuffle cards
@@ -1178,13 +1183,20 @@ function SubmissionPanel({ room, me, onSubmit, onShuffle }) {
         </p>
         {room.canShuffle && !room.allSubmitted && (
           <p className="helper-text">
-            Submit before anyone shuffles to take part in this round.
+            Submit before {room.canManagePlayOrder ? 'you shuffle' : `${nicknameFor(room, room.orderControllerId)} shuffles`} to take part in this round.
           </p>
         )}
         {!room.canShuffle && (
           <p className="helper-text">
             Shuffle becomes available after two minutes if anyone has not submitted, once at least two cards are in.
           </p>
+        )}
+        {canShuffleCards && (
+          <div className="stage-action-row">
+            <button className="button button-primary" type="button" onClick={onShuffle}>
+              Shuffle cards
+            </button>
+          </div>
         )}
       </div>
     </section>
@@ -1201,6 +1213,19 @@ export function RevealPanel({ room, onReveal }) {
   const firstRoundPlayerId = room.playOrder?.find((playerId) => room.players.some(
     (player) => player.id === playerId && player.inRound,
   ))
+  const headline = !room.starterId
+    ? room.roundUsesConfiguredOrder
+      ? `${nicknameFor(room, firstRoundPlayerId)} is up first—let's hear the opening question!`
+      : "Who's ready to kick things off with the first question?"
+    : action?.type === 'question'
+      ? `${nicknameFor(room, action.playerId)} has the answer—let's hear their question!`
+      : action?.type === 'answer'
+        ? `${nicknameFor(room, action.playerId)} is up for the final answer—let's hear it!`
+        : room.expectedAnswerPlayerId
+          ? `${nicknameFor(room, room.expectedAnswerPlayerId)} is up next—let's hear the answer!`
+          : room.canAnswer
+            ? "You're up—let's hear the answer!"
+            : "Who's ready to reveal an answer next?"
 
   if (!room.inRound) {
     return (
@@ -1231,35 +1256,27 @@ export function RevealPanel({ room, onReveal }) {
         hidden={activeTab !== 'card'}
       >
         <span className="stage-number">03 / READ THE ROOM</span>
-        <h2>
-          {!room.starterId
-            ? 'Who wants to go first?'
-            : action?.type === 'question'
-              ? 'Read the answer, then choose Question.'
-              : action?.type === 'answer'
-                ? 'Reveal the final Answer.'
-                : 'Who will answer next?'}
-        </h2>
+        <h2>{headline}</h2>
         <p className="stage-copy">
           {room.canGo
             ? room.roundUsesConfiguredOrder
-              ? 'Choose Go to start the round and read your Question.'
-              : 'Choose Go. The first player to press it starts by reading their Question.'
+              ? 'Reveal your Question to start the round.'
+              : 'Choose Reveal Question. The first player to select it starts the round.'
             : !room.starterId && room.roundUsesConfiguredOrder
-              ? `Waiting for ${nicknameFor(room, firstRoundPlayerId)} to start the round.`
+              ? `Waiting for ${nicknameFor(room, firstRoundPlayerId)} to reveal the first Question.`
             : action?.type === 'question'
               ? `${nicknameFor(room, action.playerId)} is reading an Answer privately.`
               : action?.type === 'answer'
                 ? room.canAnswer
-                  ? 'Press Answer to reveal the final Answer on the monitor and complete the round.'
+                  ? 'Reveal the final Answer on the monitor to complete the round.'
                   : `${nicknameFor(room, action.playerId)} is reading the final Answer privately.`
                 : room.canAnswer
                   ? room.roundUsesConfiguredOrder
-                    ? 'It is your turn to answer.'
-                    : 'The first eligible player to choose Answer gets to read it.'
+                    ? 'It is your turn to reveal the Answer.'
+                    : 'The first eligible player to reveal the Answer gets to read it.'
                   : room.roundUsesConfiguredOrder && room.expectedAnswerPlayerId
-                    ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to choose Answer.`
-                    : 'Waiting for an eligible player to choose Answer.'}
+                    ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to reveal the Answer.`
+                    : 'Waiting for an eligible player to reveal the Answer.'}
         </p>
 
         {displayedField && (
@@ -1277,17 +1294,17 @@ export function RevealPanel({ room, onReveal }) {
 
         {room.canGo && (
           <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('go')}>
-            Go
+            Reveal Question
           </button>
         )}
         {room.canAnswer && (
           <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('answer')}>
-            Answer
+            Reveal Answer
           </button>
         )}
         {room.canQuestion && (
           <button className="button button-primary reveal-button" type="button" onClick={() => onReveal('question')}>
-            Question
+            Reveal Question
           </button>
         )}
         {!room.canGo && !room.canAnswer && !room.canQuestion && action && (
@@ -1296,16 +1313,16 @@ export function RevealPanel({ room, onReveal }) {
             <span>
               Waiting for {nicknameFor(room, action.playerId)} to
               {action.type === 'question'
-                ? ' choose Question…'
+                ? ' reveal their Question…'
                 : action.type === 'answer'
                   ? ' reveal the final Answer…'
-                  : ' choose Answer…'}
+                  : ' reveal the Answer…'}
             </span>
           </div>
         )}
         {room.canQuestion && (
           <p className="turn-hint">
-            Your answer is private. Press Question when you are ready to reveal your card’s Question.
+            Your answer is private. Reveal Question when you are ready to share it with the room.
           </p>
         )}
       </div>
@@ -1320,20 +1337,20 @@ export function RevealPanel({ room, onReveal }) {
         <p className="stage-copy" aria-live="polite">
           {room.canGo
             ? room.roundUsesConfiguredOrder
-              ? 'The first participating player in the configured order may select Go to start.'
-              : 'Any player may select Go to start.'
+              ? 'The first participating player in the configured order may reveal the first Question.'
+              : 'Any player may reveal the first Question to start.'
             : !room.starterId && room.roundUsesConfiguredOrder
-              ? `Waiting for ${nicknameFor(room, firstRoundPlayerId)} to start.`
+              ? `Waiting for ${nicknameFor(room, firstRoundPlayerId)} to reveal the first Question.`
             : action
               ? action.type === 'question'
                 ? `${nicknameFor(room, action.playerId)} is reading an Answer and can then reveal their Question.`
                 : `${nicknameFor(room, action.playerId)} can reveal the final Answer to complete the round.`
               : room.canAnswer
                 ? room.roundUsesConfiguredOrder
-                  ? 'The next player in the configured order may answer.'
+                  ? 'The next player in the configured order may reveal the Answer.'
                   : 'Answer is open to players who have not taken a turn.'
                 : room.roundUsesConfiguredOrder && room.expectedAnswerPlayerId
-                  ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to answer.`
+                  ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to reveal the Answer.`
                   : 'Waiting for the next eligible player.'}
         </p>
         {room.reveals.length > 0 ? (

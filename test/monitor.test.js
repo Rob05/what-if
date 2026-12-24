@@ -179,7 +179,7 @@ describe('read-only room monitor', () => {
       phase: 'submitting',
       allSubmitted: true,
     })
-    await act(guest, 'shuffle-cards')
+    await act(host, 'shuffle-cards')
     expect(await monitorState()).toMatchObject({
       phase: 'revealing',
       currentQuestion: null,

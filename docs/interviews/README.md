@@ -2,6 +2,10 @@
 
 Completed interviews are stored as separate Markdown files named `YYYY-MM-DD-topic-slug.md`, using the interview's local date. Add each new entry to the top of this index with its date, topic, outcome, and a link. Do not combine multiple interviews into one long file. If an older interview's date is unknown, keep it clearly marked as undated rather than estimating.
 
+## 2026-12-24
+
+- [Host Shuffle and reveal controls](2026-12-24-host-shuffle-and-reveal-controls.md) — Restrict Shuffle to the creator or acting host and clarify configured-order reveal actions.
+
 ## 2026-12-23
 
 - [Configurable play order](2026-12-23-configurable-play-order.md) — Let the room creator configure a persistent default turn order, with a switch to retain claim-anytime play.
