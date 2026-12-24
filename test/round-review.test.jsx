@@ -98,7 +98,7 @@ describe('round review card attribution', () => {
       onReveal: () => {},
     }))
 
-    expect(firstPlayerMarkup).toContain('First Player is up first—let&#x27;s hear the opening question!')
+    expect(firstPlayerMarkup).toContain('Your turn to reveal the opening Question.')
     expect(firstPlayerMarkup).toContain('>Reveal Question</button>')
     expect(waitingPlayerMarkup).toContain('First Player is up first—let&#x27;s hear the opening question!')
     expect(waitingPlayerMarkup).toContain('Waiting for First Player to reveal the first Question.')
@@ -181,16 +181,42 @@ describe('round review card attribution', () => {
       },
       onReveal: () => {},
     }))
+    const finalAnswerWaitingMarkup = renderToStaticMarkup(createElement(RevealPanel, {
+      room: {
+        ...room,
+        myPlayerId: 'player-2',
+        nextReveal: { playerId: 'player-1', type: 'answer' },
+        expectedAnswerPlayerId: null,
+        canAnswer: false,
+      },
+      onReveal: () => {},
+    }))
 
     expect(waitingMarkup).toContain('Waiting for Next Player to reveal the Answer.')
     expect(waitingMarkup).not.toContain('>Reveal Answer</button>')
-    expect(answerMarkup).toContain('Next Player is up next—let&#x27;s hear the answer!')
+    expect(answerMarkup).toContain('Your turn to reveal the Answer.')
+    expect(answerMarkup).toContain('Your assigned-card Answer stays private until you reveal it.')
     expect(answerMarkup).toContain('>Reveal Answer</button>')
-    expect(questionMarkup).toContain('Next Player has the answer—let&#x27;s hear their question!')
+    expect(waitingForQuestionMarkup).toContain('Next Player has the answer—let&#x27;s hear their question!')
     expect(waitingForQuestionMarkup).toContain('Next Player is reading an Answer privately.')
     expect(waitingForQuestionMarkup).toContain('Waiting for Next Player to reveal their Question…')
+    expect(questionMarkup).toContain('Your turn to reveal your Question.')
     expect(questionMarkup).toContain('>Reveal Question</button>')
-    expect(finalAnswerMarkup).toContain('First Player is up for the final answer—let&#x27;s hear it!')
+    expect(finalAnswerMarkup).toContain('Your turn to reveal the final Answer.')
+    expect(finalAnswerWaitingMarkup).toContain('First Player is up for the final answer—let&#x27;s hear it!')
+
+    const claimAnytimeMarkup = renderToStaticMarkup(createElement(RevealPanel, {
+      room: {
+        ...room,
+        myPlayerId: 'player-2',
+        roundUsesConfiguredOrder: false,
+        nextReveal: null,
+        expectedAnswerPlayerId: null,
+        canAnswer: true,
+      },
+      onReveal: () => {},
+    }))
+    expect(claimAnytimeMarkup).toContain('Ready to reveal an Answer? You can claim the turn.')
   })
 })
 

@@ -8,6 +8,7 @@ import {
   RECONNECT_GRACE_MS,
 } from './game.js'
 import { getCompletedFinalAnswer, getRevealCardField } from './reveal-view.js'
+import { closeRoomMenuIfOutside } from './room-menu.js'
 import './App.css'
 
 const SESSION_PREFIX = 'what-if-room:'
@@ -260,6 +261,7 @@ function RoomPage({ roomId, onLeave }) {
   const [socketStatus, setSocketStatus] = useState('connecting')
   const [now, setNow] = useState(0)
   const socketRef = useRef(null)
+  const roomMenuRef = useRef(null)
 
   const joinUrl = useMemo(() => `${window.location.origin}/room/${roomId}`, [roomId])
   const monitorUrl = useMemo(() => `${joinUrl}/monitor`, [joinUrl])
@@ -528,7 +530,10 @@ function RoomPage({ roomId, onLeave }) {
     && room.players.filter((player) => player.inRound).every((player) => player.connected)
 
   return (
-    <main className="room-shell">
+    <main
+      className="room-shell"
+      onClick={(event) => closeRoomMenuIfOutside(roomMenuRef.current, event.target)}
+    >
       <header className="room-topbar">
         <button className="brand-lockup brand-button" type="button" onClick={onLeave}>
           <span className="brand-mark" aria-hidden="true">?</span>
@@ -540,6 +545,7 @@ function RoomPage({ roomId, onLeave }) {
             {socketStatus === 'connected' ? 'Live room' : 'Reconnecting'}
           </span>
           <RoomMenu
+            menuRef={roomMenuRef}
             room={room}
             me={myPlayer}
             now={now}
@@ -1215,16 +1221,24 @@ export function RevealPanel({ room, onReveal }) {
   ))
   const headline = !room.starterId
     ? room.roundUsesConfiguredOrder
-      ? `${nicknameFor(room, firstRoundPlayerId)} is up first—let's hear the opening question!`
+      ? room.canGo
+        ? 'Your turn to reveal the opening Question.'
+        : `${nicknameFor(room, firstRoundPlayerId)} is up first—let's hear the opening question!`
       : "Who's ready to kick things off with the first question?"
     : action?.type === 'question'
-      ? `${nicknameFor(room, action.playerId)} has the answer—let's hear their question!`
+      ? room.canQuestion
+        ? 'Your turn to reveal your Question.'
+        : `${nicknameFor(room, action.playerId)} has the answer—let's hear their question!`
       : action?.type === 'answer'
-        ? `${nicknameFor(room, action.playerId)} is up for the final answer—let's hear it!`
+        ? room.canAnswer
+          ? 'Your turn to reveal the final Answer.'
+          : `${nicknameFor(room, action.playerId)} is up for the final answer—let's hear it!`
         : room.expectedAnswerPlayerId
-          ? `${nicknameFor(room, room.expectedAnswerPlayerId)} is up next—let's hear the answer!`
+          ? room.canAnswer
+            ? 'Your turn to reveal the Answer.'
+            : `${nicknameFor(room, room.expectedAnswerPlayerId)} is up next—let's hear the answer!`
           : room.canAnswer
-            ? "You're up—let's hear the answer!"
+            ? 'Ready to reveal an Answer? You can claim the turn.'
             : "Who's ready to reveal an answer next?"
 
   if (!room.inRound) {
@@ -1271,8 +1285,8 @@ export function RevealPanel({ room, onReveal }) {
                   ? 'Reveal the final Answer on the monitor to complete the round.'
                   : `${nicknameFor(room, action.playerId)} is reading the final Answer privately.`
                 : room.canAnswer
-                  ? room.roundUsesConfiguredOrder
-                    ? 'It is your turn to reveal the Answer.'
+                    ? room.roundUsesConfiguredOrder
+                      ? 'Your assigned-card Answer stays private until you reveal it.'
                     : 'The first eligible player to reveal the Answer gets to read it.'
                   : room.roundUsesConfiguredOrder && room.expectedAnswerPlayerId
                     ? `Waiting for ${nicknameFor(room, room.expectedAnswerPlayerId)} to reveal the Answer.`
@@ -1556,6 +1570,7 @@ export function RevealPairs({ reveals }) {
 }
 
 function RoomMenu({
+  menuRef,
   room,
   me,
   now,
@@ -1573,7 +1588,7 @@ function RoomMenu({
   const exitLabel = room.phase === 'completed' ? 'Return to lobby' : 'Leave game'
 
   return (
-    <details className="room-menu">
+    <details className="room-menu" ref={menuRef}>
       <summary aria-label="Open room menu" title="Room menu">
         <span aria-hidden="true">☰</span>
       </summary>
